@@ -27,3 +27,6 @@ updates:
       - '*'
       update-types:
       - major
+  exclude-paths:
+  - docs/evidence/**
+  - artifacts/**

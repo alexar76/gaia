@@ -299,7 +299,26 @@ const t = k => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
 function applyLang() {
   document.documentElement.lang = lang;
   document.querySelectorAll("[data-i18n]").forEach(el => { const v = t(el.getAttribute("data-i18n")); if (v) el.textContent = v; });
-  document.querySelectorAll("[data-i18n-html]").forEach(el => { const v = t(el.getAttribute("data-i18n-html")); if (v) el.innerHTML = v; });
+  // Static catalog only. Build <code> nodes with DOM APIs — never assign HTML strings.
+  document.querySelectorAll("[data-i18n-html]").forEach(el => {
+    const v = t(el.getAttribute("data-i18n-html"));
+    if (!v) return;
+    el.textContent = "";
+    const parts = String(v).split(/(<\/?code>)/);
+    let inCode = false;
+    for (const part of parts) {
+      if (part === "<code>") { inCode = true; continue; }
+      if (part === "</code>") { inCode = false; continue; }
+      if (!part) continue;
+      if (inCode) {
+        const code = document.createElement("code");
+        code.textContent = part;
+        el.appendChild(code);
+      } else {
+        el.appendChild(document.createTextNode(part));
+      }
+    }
+  });
   document.querySelectorAll(".langsw button").forEach(b => b.classList.toggle("on", b.dataset.lang === lang));
 }
 
