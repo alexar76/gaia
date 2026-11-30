@@ -14,10 +14,11 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from http_fixtures import stub_get
+
 from gaia import gazetteer as gz
 from gaia.app import build_app
 from gaia.capabilities import GatewayRuntime, build_spec
-from gaia.devices import live as livemod
 
 FIXTURE = Path(__file__).parent / "fixtures" / "geonames"
 
@@ -57,7 +58,7 @@ def _env(monkeypatch, tmp_path, seen):
             return httpx.Response(200, json=OM_AIR, request=httpx.Request("GET", url))
         return httpx.Response(503, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(livemod.httpx, "get", fake_get)
+    stub_get(monkeypatch, fake_get)
 
 
 @pytest.fixture

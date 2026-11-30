@@ -9,9 +9,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from http_fixtures import stub_get
+
 from gaia.app import build_app
 from gaia.capabilities import GatewayRuntime, build_spec
-from gaia.devices import live as livemod
 from gaia.devices.feeder import STORE as FEEDER_STORE
 from gaia.devices.live_open import CyberNewsJamming, FirmsFireHotspot, SafecastRadiation
 
@@ -269,9 +270,7 @@ def live_env(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_FEEDER_TOKEN", "feeder-test-token")
     monkeypatch.setenv("GAIA_SIGNING_KEY_PATH", str(tmp_path / "gw.key"))
     monkeypatch.delenv("GAIA_OPENAQ_API_KEY", raising=False)
-    monkeypatch.setattr(
-        livemod.httpx,
-        "get",
+    stub_get(monkeypatch,
         _get_dispatch(
             {
                 "firms.modaps": FIRMS_CSV,
@@ -507,7 +506,7 @@ def test_air_capability_sc_accepts_buyer_lat_lon(live_env, monkeypatch):
         seen.append(url)
         return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(livemod.httpx, "get", fake_get)
+    stub_get(monkeypatch, fake_get)
     sc = live_env.fleet.get("sc-01")
     assert isinstance(sc, SensorCommunityAir)
 

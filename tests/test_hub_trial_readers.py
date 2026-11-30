@@ -92,7 +92,7 @@ def world(tmp_path, monkeypatch):
     async def safe_get(url, *, timeout=10.0):
         return await to_gaia("GET", url)
 
-    async def safe_post(url, *, json=None, headers=None, timeout=30.0, invoke=False):
+    async def safe_post(url, *, json=None, headers=None, timeout=30.0, invoke=False, oracle_paid=False):
         gaia_seen.append(dict(headers or {}))
         return await to_gaia("POST", url, json=json, headers=headers or {})
 

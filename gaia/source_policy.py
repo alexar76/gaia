@@ -476,6 +476,31 @@ APPROVED_SOURCES: dict[str, SourcePolicy] = {
         "U.S. Customs and Border Protection · Border Wait Times · U.S. Government work", ("bwt.cbp.gov",),
         licence_url="https://www.usa.gov/government-copyright",
     ),
+    "cbsa_border_wait": SourcePolicy(
+        "cbsa_border_wait", "CBSA Border Wait Times (Canada-bound)", "Open Government Licence – Canada",
+        "The Open Government Licence – Canada permits commercial reuse with attribution. "
+        "Only the Canada-bound columns are used.",
+        "Contains information licensed under the Open Government Licence – Canada. "
+        "Canada Border Services Agency · Border Wait Times",
+        ("www.cbsa-asfc.gc.ca",),
+        licence_url="https://open.canada.ca/en/open-government-licence-canada",
+    ),
+    "nifc_wfigs": SourcePolicy(
+        "nifc_wfigs", "NIFC WFIGS current wildfire incident locations", "U.S. Government public domain",
+        "NIFC open data is a work of the U.S. Government and may be reused commercially; "
+        "the provider disclaims warranty. Credit NIFC.",
+        "National Interagency Fire Center · WFIGS Incident Locations (Current) · U.S. Government public domain",
+        ("services3.arcgis.com",),
+        licence_url="https://www.usa.gov/government-copyright",
+    ),
+    "usbr_rise": SourcePolicy(
+        "usbr_rise", "USBR RISE (Reclamation Information Sharing Environment)", "U.S. Government public domain",
+        "Reclamation data is a work of the U.S. Government and may be reused commercially; "
+        "data are provisional and provenance is retained. Credit the Bureau of Reclamation.",
+        "U.S. Bureau of Reclamation · RISE · U.S. Government public domain (provisional data)",
+        ("data.usbr.gov",),
+        licence_url="https://www.usa.gov/government-copyright",
+    ),
     "nve_varsom": SourcePolicy(
         "nve_varsom", "NVE Varsom regional avalanche warnings", "NLOD",
         "The Norwegian Licence for Open Government Data permits commercial reuse with attribution.",
@@ -690,6 +715,23 @@ APPROVED_SOURCES: dict[str, SourcePolicy] = {
         "IRCELINE · CC BY 4.0",
         ("geo.irceline.be",),
         licence_url="https://creativecommons.org/licenses/by/4.0/",
+    ),
+    "gios_pl_air": SourcePolicy(
+        "gios_pl_air", "GIOŚ Poland air quality (EKOINFONET)", "CC BY 4.0",
+        "Commercial reuse is permitted with the attribution «Źródło danych: GIOŚ - EKOINFONET». "
+        "Poland state-monitoring PM2.5 only; API v1 (not the retired /rest/ paths).",
+        "Źródło danych: GIOŚ - EKOINFONET · CC BY 4.0",
+        ("api.gios.gov.pl",),
+        licence_url="https://creativecommons.org/licenses/by/4.0/",
+    ),
+    "uba_de_air": SourcePolicy(
+        "uba_de_air", "Umweltbundesamt Luftdaten (Germany air quality)", "dl-de/by-2.0",
+        "Commercial reuse is permitted under Datenlizenz Deutschland Namensnennung 2.0 with the "
+        "attribution «Umweltbundesamt mit Daten der Messnetze der Länder und des Bundes». "
+        "Germany PM2.5 only; the UBA LQI is not the UK DAQI.",
+        "Umweltbundesamt mit Daten der Messnetze der Länder und des Bundes · dl-de/by-2.0",
+        ("luftdaten.umweltbundesamt.de",),
+        licence_url="https://www.govdata.de/dl-de/by-2-0",
     ),
     "aemet_es": SourcePolicy(
         "aemet_es", "AEMET OpenData", "Spanish PSI reuse (Fuente: AEMET)",

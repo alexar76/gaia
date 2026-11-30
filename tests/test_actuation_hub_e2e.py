@@ -91,7 +91,7 @@ def world(tmp_path, monkeypatch):
     gaia_app = build_app(runtime, public_url="http://gaia.test")
     gaia_pubkey = gaia_app.state.protocol.signer.public_key_b64
 
-    async def fake_safe_post(url, *, json=None, headers=None, timeout=30.0, invoke=False):
+    async def fake_safe_post(url, *, json=None, headers=None, timeout=30.0, invoke=False, oracle_paid=False):
         transport = httpx.ASGITransport(app=gaia_app)
         async with httpx.AsyncClient(transport=transport, base_url="http://gaia.test") as c:
             return await c.post(httpx.URL(url).path, json=json, headers=headers or {})

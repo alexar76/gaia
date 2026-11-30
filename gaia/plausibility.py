@@ -248,6 +248,7 @@ PHYSICS: dict[str, FieldPhysics] = {
     "hotspot_matched": FieldPhysics(0.0, 250_000.0, 250_000.0, None, 1.0, z_check=False),
     "charging_station_count": FieldPhysics(0.0, 250_000.0, 250_000.0, None, 1.0, z_check=False),
     "wildfire_incident_count": FieldPhysics(0.0, 2_000.0, 2_000.0, None, 1.0, z_check=False),
+    "percent_contained": FieldPhysics(0.0, 100.0, 100.0, None, 0.1, z_check=False),
     "storm_report_count": FieldPhysics(0.0, 5_000.0, 5_000.0, None, 1.0, z_check=False),
     "ash_shape_count": FieldPhysics(0.0, 5_000.0, 5_000.0, None, 1.0, z_check=False),
     "available_count": FieldPhysics(0.0, 100_000.0, 100_000.0, None, 1.0, z_check=False),

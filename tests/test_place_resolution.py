@@ -12,9 +12,10 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from http_fixtures import stub_get
+
 from gaia.app import build_app
 from gaia.capabilities import GatewayRuntime, build_spec
-from gaia.devices import live as livemod
 
 OM_FORECAST = {"current": {"temperature_2m": 14.3, "relative_humidity_2m": 68.0,
                            "surface_pressure": 1016.6, "wind_speed_10m": 2.65}}
@@ -51,7 +52,7 @@ def live_runtime(tmp_path, monkeypatch, seen):
     for var in ("GAIA_OM_BASE_URL", "GAIA_OM_AQ_BASE_URL", "GAIA_OM_LAT", "GAIA_OM_LON",
                 "AIFACTORY_CRYPTO_ENABLED"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(livemod.httpx, "get", _fake_get(seen))
+    stub_get(monkeypatch, _fake_get(seen))
     return GatewayRuntime(key_dir=str(tmp_path / "devices"))
 
 
@@ -184,7 +185,7 @@ def test_air_upstream_with_only_nulls_is_offline_not_an_empty_reading(live_runti
 
     nulls = {"current": {"pm2_5": None, "pm10": None, "carbon_dioxide": None,
                          "us_aqi": None, "european_aqi": None}}
-    monkeypatch.setattr(livemod.httpx, "get", lambda url, **kw: httpx.Response(
+    stub_get(monkeypatch, lambda url, **kw: httpx.Response(
         200, json=nulls, request=httpx.Request("GET", url)))
     with pytest.raises(DeviceOffline, match="no values"):
         _handler(live_runtime, "gaia.air.read@v1")({"city": "Delhi"})
@@ -272,7 +273,7 @@ def test_a_relay_with_only_its_coordinate_is_offline(live_runtime, monkeypatch):
     nulls = {"latitude": 52.5, "longitude": 13.4, "current": {
         "aerosol_optical_depth": None, "dust": None, "alder_pollen": None,
         "birch_pollen": None, "grass_pollen": None}}
-    monkeypatch.setattr(livemod.httpx, "get", lambda url, **kw: httpx.Response(
+    stub_get(monkeypatch, lambda url, **kw: httpx.Response(
         200, json=nulls, request=httpx.Request("GET", url)))
     with pytest.raises(DeviceOffline, match="no values"):
         live_runtime.read(cams.device_id)
@@ -324,7 +325,7 @@ def test_self_hosted_marine_asks_the_synced_wave_model_by_name(tmp_path, monkeyp
             "wave_height": None, "sea_surface_temperature": 20.0}
         return httpx.Response(200, json={"current": cur}, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(livemod.httpx, "get", fake_get)
+    stub_get(monkeypatch, fake_get)
     marine = OpenMeteoMarine("om-marine-test", SimClock(), latitude=40.25, longitude=-73.16,
                              key_dir=str(tmp_path))
     values = marine.sample()

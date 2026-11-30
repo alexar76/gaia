@@ -132,6 +132,9 @@ ALLOWED_HOSTS = frozenset({
     "api.data.gov.sg",
     "data.weather.gov.hk",
     "geo.irceline.be",
+    # GIOŚ Poland + UBA Germany PM2.5 (see live_gios_uba.py)
+    "api.gios.gov.pl",
+    "luftdaten.umweltbundesamt.de",
     # P11 (AEMET / MeteoSwiss / BAFU / CWA / DPObs / EE / IS / HK AQHI)
     "opendata.aemet.es",
     "data.geo.admin.ch",
@@ -170,6 +173,10 @@ ALLOWED_HOSTS = frozenset({
     "nasstatus.faa.gov",
     "bwt.cbp.gov",
     "api01.nve.no",
+    # CBSA Canada-bound waits, NIFC WFIGS current incidents, USBR RISE reservoirs
+    "www.cbsa-asfc.gc.ca",
+    "services3.arcgis.com",
+    "data.usbr.gov",
     "aws.slf.ch",
     "measurement-api.slf.ch",
     "api.energidataservice.dk",

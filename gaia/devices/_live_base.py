@@ -16,8 +16,10 @@ reading the licence rules.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import zlib
 from typing import Any
 
 import httpx
@@ -52,6 +54,7 @@ _FIELD_UNITS: dict[str, str] = {
     # Free-to-commercialize open relays + own edge feeders
     "brightness_k": "K",
     "confidence": "pct",
+    "percent_contained": "pct",
     "cpm": "cpm",
     "severity_score": "score",
     "radius_km": "km",
@@ -209,71 +212,59 @@ class LiveDevice(VirtualDevice):
     source: str = ""
     timeout: float = 12.0
 
-    def _fetch(self, url: str) -> Any:
-        """GET ``url`` and return parsed JSON, or raise DeviceOffline."""
-        url = _assert_url_allowed(url)
-        headers = {"User-Agent": _UA, **(self.headers or {})}
+    # Some older relays return national inventories. Small station feeds override this.
+    max_json_bytes = 64 * 1024 * 1024
+
+    def _read_body(self, url: str, max_bytes: int) -> tuple[bytes, str]:
+        headers = {"User-Agent": _UA, "Accept-Encoding": "identity", **(self.headers or {})}
+        body = bytearray()
         try:
-            resp = httpx.get(url, headers=headers, timeout=self.timeout, follow_redirects=False)
-            # Refuse redirects explicitly (SSRF via Location). Only a clean 200 JSON
-            # body is accepted — raise_for_status alone would still parse a 302 body.
-            if resp.status_code != 200:
-                raise DeviceOffline(
-                    f"{self.device_id}: upstream HTTP {resp.status_code}"
-                )
-            return resp.json()
-        except DeviceOffline:
-            raise
-        except (httpx.HTTPError, ValueError) as exc:
-            raise DeviceOffline(
-                f"{self.device_id}: upstream unreachable ({type(exc).__name__})"
-            ) from exc
+            with httpx.stream("GET", _assert_url_allowed(url), headers=headers,
+                              timeout=self.timeout, follow_redirects=False) as response:
+                if response.status_code != 200:
+                    raise DeviceOffline(f"{self.device_id}: upstream HTTP {response.status_code}")
+                encoding = response.headers.get("content-encoding", "identity").strip().lower()
+                if encoding not in ("", "identity", "gzip"):
+                    raise DeviceOffline(f"{self.device_id}: unsupported upstream content encoding")
+                # Some providers require gzip. Limit its decoded output before allocating it.
+                inflater = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
+                chunks = response.iter_raw(64 * 1024) if inflater else response.iter_bytes(64 * 1024)
+                wire_bytes = 0
+                for chunk in chunks:
+                    remaining = max_bytes - len(body)
+                    if inflater:
+                        wire_bytes += len(chunk)
+                        if wire_bytes > max_bytes + 64 * 1024:
+                            raise DeviceOffline(f"{self.device_id}: upstream body too large")
+                        chunk = inflater.decompress(chunk, remaining + 1)
+                        if inflater.unused_data:
+                            raise DeviceOffline(f"{self.device_id}: trailing upstream gzip data")
+                    if len(chunk) > remaining:
+                        raise DeviceOffline(f"{self.device_id}: upstream body too large")
+                    body.extend(chunk)
+                if inflater and not inflater.eof:
+                    raise DeviceOffline(f"{self.device_id}: invalid upstream gzip stream")
+                return bytes(body), response.encoding or "utf-8"
+        except (httpx.HTTPError, zlib.error) as exc:
+            raise DeviceOffline(f"{self.device_id}: upstream unreachable ({type(exc).__name__})") from exc
+
+    def _fetch(self, url: str) -> Any:
+        data, _ = self._read_body(url, self.max_json_bytes)
+        try:
+            return json.loads(data)
+        except (ValueError, RecursionError) as exc:
+            raise DeviceOffline(f"{self.device_id}: invalid upstream JSON") from exc
 
     def _fetch_text(self, url: str, *, max_chars: int = 2_000_000) -> str:
-        """GET ``url`` and return the body as text (METAR, S3 XML, NDBC)."""
-        url = _assert_url_allowed(url)
-        headers = {"User-Agent": _UA, **(self.headers or {})}
-        try:
-            resp = httpx.get(
-                url, headers=headers, timeout=self.timeout, follow_redirects=False
-            )
-            if resp.status_code != 200:
-                raise DeviceOffline(
-                    f"{self.device_id}: upstream HTTP {resp.status_code}"
-                )
-            text = resp.text
-            if len(text) > max_chars:
-                raise DeviceOffline(f"{self.device_id}: upstream body too large")
-            return text
-        except DeviceOffline:
-            raise
-        except httpx.HTTPError as exc:
-            raise DeviceOffline(
-                f"{self.device_id}: upstream unreachable ({type(exc).__name__})"
-            ) from exc
+        data, encoding = self._read_body(url, 4 * max_chars)
+        text = data.decode(encoding, errors="replace")
+        if len(text) > max_chars:
+            raise DeviceOffline(f"{self.device_id}: upstream body too large")
+        return text
 
     def _fetch_bytes(self, url: str, *, max_bytes: int = 8 * 1024 * 1024) -> bytes:
-        """GET ``url`` and return raw bytes (NetCDF / HDF5)."""
-        url = _assert_url_allowed(url)
-        headers = {"User-Agent": _UA, **(self.headers or {})}
-        try:
-            resp = httpx.get(
-                url, headers=headers, timeout=self.timeout, follow_redirects=False
-            )
-            if resp.status_code != 200:
-                raise DeviceOffline(
-                    f"{self.device_id}: upstream HTTP {resp.status_code}"
-                )
-            data = resp.content
-            if len(data) > max_bytes:
-                raise DeviceOffline(f"{self.device_id}: upstream body too large")
-            return data
-        except DeviceOffline:
-            raise
-        except httpx.HTTPError as exc:
-            raise DeviceOffline(
-                f"{self.device_id}: upstream unreachable ({type(exc).__name__})"
-            ) from exc
+        data, _ = self._read_body(url, max_bytes)
+        return data
 
     def map(self, payload: Any) -> dict[str, float | None]:  # pragma: no cover - abstract
         raise NotImplementedError

@@ -79,7 +79,7 @@ def world(tmp_path, monkeypatch):
 
     # ── Route hub-outbound HTTP into the GAIA ASGI app (both provider invokes
     #    and the Pay-on-Verified verifier calls)
-    async def fake_safe_post(url, *, json=None, headers=None, timeout=30.0, invoke=False):
+    async def fake_safe_post(url, *, json=None, headers=None, timeout=30.0, invoke=False, oracle_paid=False):
         transport = httpx.ASGITransport(app=gaia_app)
         async with httpx.AsyncClient(transport=transport, base_url="http://gaia.test") as c:
             return await c.post(httpx.URL(url).path, json=json, headers=headers or {})

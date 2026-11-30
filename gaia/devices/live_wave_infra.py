@@ -140,7 +140,7 @@ class _PublicInventory(LiveDevice):
 
     def _page(
         self, rows: list[dict[str, Any]], published: datetime, bbox: _BBox, *,
-        offset: int, limit: int, snapshot_unix: float | None, count_key: str,
+        offset: int, limit: int, snapshot_unix: float | None, count_key: str, snapshot_id: str | None = None,
     ) -> dict[str, Any]:
         if type(offset) is not int or not 0 <= offset <= len(rows):
             raise ValueError("offset must be within this snapshot")
@@ -186,6 +186,8 @@ class _PublicInventory(LiveDevice):
             "next_offset": next_offset,
             "coverage_complete": bool(scope["coverage_complete"]),
         }
+        if snapshot_id is not None:
+            meta["snapshot_id"] = snapshot_id
         return signed_cluster_read(
             self, page, numeric_keys=tuple(self.fields), meta_keys=(*self.meta_keys, "valid_until"),
             structured_keys=self.structured_keys, reading_meta=meta, headline_values=scope,

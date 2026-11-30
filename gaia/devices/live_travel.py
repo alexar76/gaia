@@ -1,10 +1,11 @@
 """Travel conditions an agent plans around: fuel prices, airport programs, border waits.
 
-Three public feeds, each published as fixed points:
+Four public feeds, each published as fixed points:
 
 * France, Prix des carburants (DGCCRF, Licence Ouverte 2.0): station pump prices.
 * FAA National Airspace System status (U.S. Government work): ground stops and delays.
-* CBP Border Wait Times (U.S. Government work): land-crossing delays.
+* CBP Border Wait Times (U.S. Government work): land-crossing delays into the United States.
+* CBSA Border Wait Times (Open Government Licence – Canada): land-crossing delays into Canada.
 
 Every device reads the publisher's whole snapshot and reports only its own point, so a
 snapshot is shared between the devices of one feed for a short time.
@@ -16,7 +17,7 @@ import re
 import statistics
 import time
 import xml.etree.ElementTree as ET
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
@@ -385,3 +386,129 @@ def _whole(raw: Any, maximum: int) -> float | None:
     if not text.isdigit() or int(text) > maximum:
         return None
     return float(int(text))
+
+
+# ── CBSA: land-border waits into Canada ───────────────────────────────────────
+
+# slug → CSV "Customs Office" name, approximate crossing location (0.01°), and the CSV "Location" text.
+CBSA_CROSSINGS = {
+    "peace-bridge": ("Peace Bridge", 42.91, -78.91, "Fort Erie, ON/Buffalo, NY"),
+    "ambassador": ("Ambassador Bridge", 42.31, -83.07, "Windsor, ON/Detroit, MI"),
+    "blue-water-bridge": ("Blue Water Bridge", 43.00, -82.42, "Point Edward, ON/Port Huron, MI"),
+    "rainbow-bridge": ("Rainbow Bridge", 43.09, -79.07, "Niagara Falls, ON/Niagara Falls, NY"),
+    "queenston-lewiston": ("Queenston-Lewiston Bridge", 43.15, -79.05, "Niagara-on-the-Lake, ON/Lewiston, NY"),
+    "gordie-howe": ("Gordie Howe International Bridge", 42.30, -83.09, "Windsor, ON/Detroit, MI"),
+    "windsor-tunnel": ("Windsor and Detroit Tunnel", 42.32, -83.04, "Windsor, ON/Detroit, MI"),
+    "thousand-islands": ("Thousand Islands Bridge", 44.34, -76.01, "Lansdowne, ON/Alexandria Bay, NY"),
+    "cornwall": ("Cornwall Traffic Office", 45.01, -74.72, "Cornwall, ON/Massena, NY"),
+    "sault-ste-marie": ("Sault Ste. Marie", 46.51, -84.35, "Sault Ste. Marie, ON/Sault Ste. Marie, MI"),
+    "emerson": ("Emerson", 49.00, -97.24, "Emerson, MB/Pembina, ND"),
+    "coutts": ("Coutts", 49.00, -111.96, "Coutts, AB/Sweetgrass, MT"),
+    "pacific-highway": ("Pacific Highway", 49.00, -122.74, "Surrey, BC/Blaine, WA"),
+    "douglas": ("Douglas", 49.00, -122.76, "Surrey, BC/Blaine, WA"),
+    "abbotsford-huntingdon": ("Abbotsford-Huntingdon", 49.00, -122.26, "Huntingdon, BC/Sumas, WA"),
+    "boundary-bay": ("Boundary Bay", 49.00, -123.01, "Delta, BC/Point Roberts, WA"),
+}
+_CBSA_URL = "https://www.cbsa-asfc.gc.ca/bwt-taf/bwt-eng.csv"
+# Offices refresh about hourly, some a little later: 90 minutes still describes "now" for a queue.
+_CBSA_MAX_AGE = timedelta(minutes=90)
+# The stamp names its own offset ("2026-11-29 11:20 EST"); each label is taken at its face value.
+_CBSA_OFFSETS = {
+    "NST": -3.5, "NDT": -2.5, "AST": -4, "ADT": -3, "EST": -5, "EDT": -4,
+    "CST": -6, "CDT": -5, "MST": -7, "MDT": -6, "PST": -8, "PDT": -7,
+}
+_CBSA_STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) ([A-Z]{3})")
+_CBSA_COLUMNS = {
+    "office": "customs office",
+    "updated": "last updated",
+    "commercial": "commercial flow - canada bound",
+    "travellers": "travellers flow - canada bound",
+}
+
+
+def _cbsa_delay(raw: str) -> float | None:
+    """'No Delay' → 0, 'N minutes' → N; 'Not Applicable', '--', empty or anything else → None."""
+    text = raw.strip()
+    if text.lower() == "no delay":
+        return 0.0
+    minutes = _minutes(text)
+    return minutes if minutes is not None and minutes <= 1440 else None
+
+
+class CbsaBorderWait(LiveDevice):
+    """CBSA-reported delay at one Canadian land crossing, travellers and commercial traffic entering Canada."""
+
+    model = "GAIA-BORDER-WAIT (CBSA Border Wait Times, Canada-bound)"
+    policy_id = "cbsa_border_wait"
+    url = _CBSA_URL
+    timeout = 20.0
+    fields = {
+        "port_open": "bool",
+        "passenger_delay_min": "min", "commercial_delay_min": "min",
+        "source_published_unix": "s", "latitude": "deg", "longitude": "deg",
+    }
+
+    def __init__(self, device_id: str, clock: SimClock, *, crossing: str, **kw: Any) -> None:
+        if crossing not in CBSA_CROSSINGS:
+            raise ValueError("unsupported CBSA crossing")
+        self.crossing = crossing
+        self.office, self.latitude, self.longitude, self.place = CBSA_CROSSINGS[crossing]
+        require_approved_source(self.policy_id).require_endpoint(self.url)
+        self.source = (
+            f"{_CBSA_URL} (Canada Border Services Agency Border Wait Times; Open Government Licence – Canada. "
+            f"{self.office} ({self.place}), traffic entering Canada only: the feed's U.S.-bound columns are "
+            "not used. Delays are CBSA estimates; a traffic type without a published figure is left out, "
+            "and the feed publishes no lane counts. Map position is approximate.)"
+        )
+        super().__init__(device_id, clock, **kw)
+
+    def sample(self) -> dict[str, float]:
+        return self.map(shared_snapshot(self.url, lambda: self._fetch_text(self.url, max_chars=200_000)))
+
+    def map(self, payload: Any) -> dict[str, float]:
+        if not isinstance(payload, str):
+            raise DeviceOffline(f"{self.device_id}: invalid CBSA response")
+        lines = [line for line in payload.lstrip("\ufeff").splitlines() if line.strip()]
+        if not lines:
+            raise DeviceOffline(f"{self.device_id}: empty CBSA response")
+        header = [cell.strip().lower() for cell in lines[0].split(";;")]
+        try:
+            col = {key: header.index(name) for key, name in _CBSA_COLUMNS.items()}
+        except ValueError as exc:
+            raise DeviceOffline(f"{self.device_id}: unexpected CBSA columns") from exc
+        rows = []
+        for line in lines[1:]:
+            cells = [cell.strip() for cell in line.split(";;")]
+            if len(cells) > max(col.values()) and cells[col["office"]] == self.office:
+                rows.append(cells)
+        if len(rows) != 1:
+            raise DeviceOffline(f"{self.device_id}: crossing missing from the CBSA feed")
+        cells = rows[0]
+        stamp = _CBSA_STAMP.fullmatch(cells[col["updated"]])
+        offset = _CBSA_OFFSETS.get(stamp.group(3)) if stamp else None
+        if stamp is None or offset is None:
+            raise DeviceOffline(f"{self.device_id}: invalid CBSA feed time")
+        try:
+            published = datetime.strptime(f"{stamp.group(1)} {stamp.group(2)}", "%Y-%m-%d %H:%M").replace(
+                tzinfo=timezone(timedelta(hours=offset)),
+            )
+        except ValueError as exc:
+            raise DeviceOffline(f"{self.device_id}: invalid CBSA feed time") from exc
+        if not timedelta(minutes=-2) <= datetime.now(UTC) - published <= _CBSA_MAX_AGE:
+            raise DeviceOffline(f"{self.device_id}: CBSA feed is not current")
+        values: dict[str, float] = {
+            "source_published_unix": published.timestamp(),
+            "latitude": self.latitude, "longitude": self.longitude,
+        }
+        texts = []
+        for stem, key in (("passenger", "travellers"), ("commercial", "commercial")):
+            texts.append(cells[col[key]].strip().lower())
+            delay = _cbsa_delay(cells[col[key]])
+            if delay is not None:
+                values[f"{stem}_delay_min"] = delay
+        if len(values) == 3:
+            # No figure for either traffic type. Only an explicit "Closed" is a reading; the rest is silence.
+            if "closed" not in texts:
+                raise DeviceOffline(f"{self.device_id}: no Canada-bound delay published")
+            values["port_open"] = 0.0
+        return values

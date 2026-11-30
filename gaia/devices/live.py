@@ -894,9 +894,12 @@ def build_live_fleet(clock: SimClock, key_dir: str = "data/devices") -> Fleet:
         AodnWaveBuoy, GeonetVolcano, IrishWeatherBuoy, MeteoSwissPollen,
     )
 
+    from gaia.devices.live_nifc import NifcWfigsIncidents
+
     for flag, device_id, adapter in (
         ("NDW_EV_CHARGING", "ndw-ev-charging-01", NdwEvCharging),
         ("BC_WILDFIRE", "bc-wildfire-01", BcWildfireService),
+        ("NIFC_WFIGS", "nifc-wfigs-01", NifcWfigsIncidents),
         ("GEONET_VOLCANO", "geonet-volcano-01", GeonetVolcano),
         ("NOAA_SPC", "noaa-spc-storm-reports-01", SpcStormReports),
         ("NOAA_VAAC", "noaa-vaac-ash-01", WashingtonVaacAsh),
@@ -935,6 +938,15 @@ def build_live_fleet(clock: SimClock, key_dir: str = "data/devices") -> Fleet:
             device_id = f"cbp-wait-{port_number}"
             fleet.add(CbpBorderWait(
                 device_id, clock, port_number=port_number, site=f"live-{device_id}", key_dir=key_dir,
+            ))
+
+    if enabled("GAIA_CBSA_BORDER_ENABLED"):
+        from gaia.devices.live_travel import CBSA_CROSSINGS, CbsaBorderWait
+
+        for crossing in CBSA_CROSSINGS:
+            device_id = f"cbsa-wait-{crossing}"
+            fleet.add(CbsaBorderWait(
+                device_id, clock, crossing=crossing, site=f"live-{device_id}", key_dir=key_dir,
             ))
 
     if enabled("GAIA_VARSOM_ENABLED"):
@@ -1020,6 +1032,18 @@ def build_live_fleet(clock: SimClock, key_dir: str = "data/devices") -> Fleet:
     n_p10 = register_p10_relays(fleet, clock, key_dir=key_dir)
     if n_p10:
         log.info("Registered %s P10 LIVE relay(s)", n_p10)
+
+    from gaia.devices.live_gios_uba import register_gios_uba_relays
+
+    n_gios_uba = register_gios_uba_relays(fleet, clock, key_dir=key_dir)
+    if n_gios_uba:
+        log.info("Registered %s GIOŚ/UBA LIVE relay(s)", n_gios_uba)
+
+    from gaia.devices.live_usbr import register_usbr_relays
+
+    n_usbr = register_usbr_relays(fleet, clock, key_dir=key_dir)
+    if n_usbr:
+        log.info("Registered %s USBR RISE LIVE relay(s)", n_usbr)
 
     from gaia.devices.live_p11 import register_p11_relays
 

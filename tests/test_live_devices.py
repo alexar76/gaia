@@ -1,7 +1,6 @@
 """Live relay devices — mapping, failure semantics, SSRF, and new Tier A/B APIs.
 
-All HTTP is mocked: ``gaia.devices.live.httpx.get`` is monkeypatched. Nothing
-here touches the network.
+Tests use canned HTTP responses for both ordinary and streaming GETs.
 """
 
 from __future__ import annotations
@@ -9,8 +8,9 @@ from __future__ import annotations
 import httpx
 import pytest
 
+from http_fixtures import stub_get
+
 from gaia.clock import SimClock
-from gaia.devices import live as livemod
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import (
     NDBCBuoy,
@@ -169,7 +169,7 @@ def _get_dispatch(by_needle: dict[str, dict]):
 
 
 def test_nws_mapper_units(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(NWS_FULL))
+    stub_get(monkeypatch, _get_returning(NWS_FULL))
     v = NWSStation("nws-t", SimClock(), station="KNYC", key_dir=tmp_path).sample()
     assert v["temperature_c"] == pytest.approx(12.4)
     assert v["humidity_pct"] == pytest.approx(61.0)
@@ -178,7 +178,7 @@ def test_nws_mapper_units(monkeypatch, tmp_path):
 
 
 def test_nws_null_field_dropped(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(NWS_NULL_TEMP))
+    stub_get(monkeypatch, _get_returning(NWS_NULL_TEMP))
     v = NWSStation("nws-t", SimClock(), station="KNYC", key_dir=tmp_path).sample()
     assert "temperature_c" not in v
     assert set(v) == {"humidity_pct", "pressure_hpa", "wind_mps"}
@@ -192,7 +192,7 @@ def test_nws_rejects_injection_station_id(tmp_path):
 
 
 def test_opensensemap_matches_and_skips(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(OSM_BOX))
+    stub_get(monkeypatch, _get_returning(OSM_BOX))
     v = OpenSenseMapBox("osm-t", SimClock(), box_id="abc123xyz", key_dir=tmp_path).sample()
     assert v == {
         "pm2_5_ugm3": 7.5, "pm10_ugm3": 12.0, "co2_ppm": 615.0, "voc_index": 120.0,
@@ -200,7 +200,7 @@ def test_opensensemap_matches_and_skips(monkeypatch, tmp_path):
 
 
 def test_sensorthings_extracts_result(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_dispatch({"Datastreams(42)": STA_OBS}))
+    stub_get(monkeypatch, _get_dispatch({"Datastreams(42)": STA_OBS}))
     v = SensorThingsDatastream(
         "sta-t", SimClock(), datastreams={"42": "pm2_5_ugm3"}, key_dir=tmp_path,
     ).sample()
@@ -211,7 +211,7 @@ def test_sensorthings_extracts_result(monkeypatch, tmp_path):
 
 
 def test_open_meteo_weather(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(OM_WEATHER))
+    stub_get(monkeypatch, _get_returning(OM_WEATHER))
     v = OpenMeteoWeather("om", SimClock(), latitude=52.52, longitude=13.41,
                          key_dir=tmp_path).sample()
     assert v["temperature_c"] == pytest.approx(24.7)
@@ -220,7 +220,7 @@ def test_open_meteo_weather(monkeypatch, tmp_path):
 
 
 def test_open_meteo_air(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(OM_AQ))
+    stub_get(monkeypatch, _get_returning(OM_AQ))
     v = OpenMeteoAirQuality("om", SimClock(), key_dir=tmp_path).sample()
     assert v == {"pm2_5_ugm3": 14.4, "pm10_ugm3": 17.9, "co2_ppm": 477.0}
 
@@ -231,13 +231,13 @@ def test_open_meteo_rejects_bad_coords(tmp_path):
 
 
 def test_uk_carbon_prefers_actual(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(UK_CI))
+    stub_get(monkeypatch, _get_returning(UK_CI))
     v = UKCarbonIntensity("uk", SimClock(), key_dir=tmp_path).sample()
     assert v == {"carbon_intensity_gco2_kwh": 59.0}
 
 
 def test_uk_carbon_falls_back_to_forecast(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(UK_CI_FORECAST_ONLY))
+    stub_get(monkeypatch, _get_returning(UK_CI_FORECAST_ONLY))
     v = UKCarbonIntensity("uk", SimClock(), key_dir=tmp_path).sample()
     assert v == {"carbon_intensity_gco2_kwh": 72.0}
 
@@ -246,7 +246,7 @@ def test_uk_carbon_falls_back_to_forecast(monkeypatch, tmp_path):
 
 
 def test_usgs_quake(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(USGS))
+    stub_get(monkeypatch, _get_returning(USGS))
     v = USGSEarthquake("q", SimClock(), key_dir=tmp_path).sample()
     assert v["magnitude"] == pytest.approx(5.2)
     assert v["depth_km"] == pytest.approx(10.0)
@@ -255,13 +255,13 @@ def test_usgs_quake(monkeypatch, tmp_path):
 
 
 def test_usgs_empty_feed_is_offline(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning({"features": []}))
+    stub_get(monkeypatch, _get_returning({"features": []}))
     with pytest.raises(DeviceOffline):
         USGSEarthquake("q", SimClock(), key_dir=tmp_path).sample()
 
 
 def test_noaa_tide(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(NOAA_TIDE))
+    stub_get(monkeypatch, _get_returning(NOAA_TIDE))
     v = NOAATideStation("t", SimClock(), station="8518750", key_dir=tmp_path).sample()
     assert v == {"water_level_m": pytest.approx(1.143)}
 
@@ -278,7 +278,7 @@ def test_openaq_with_key(monkeypatch, tmp_path):
         seen["headers"] = headers or {}
         return httpx.Response(200, json=OPENAQ, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(livemod.httpx, "get", fake_get)
+    stub_get(monkeypatch, fake_get)
     v = OpenAQLocation(
         "oa", SimClock(), location_id="2178", api_key="test-key-abcdef", key_dir=tmp_path,
     ).sample()
@@ -288,7 +288,7 @@ def test_openaq_with_key(monkeypatch, tmp_path):
 
 
 def test_usgs_river_metric_units(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(USGS_RIVER))
+    stub_get(monkeypatch, _get_returning(USGS_RIVER))
     v = USGSRiverGauge("r", SimClock(), usgs_site="01646500", key_dir=tmp_path).sample()
     assert v["discharge_m3s"] == pytest.approx(35300 * 0.028316846592)
     assert v["gage_height_m"] == pytest.approx(5.42 * 0.3048)
@@ -300,7 +300,7 @@ def test_usgs_river_rejects_bad_site(tmp_path):
 
 
 def test_ndbc_buoy(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning_text(NDBC_TXT))
+    stub_get(monkeypatch, _get_returning_text(NDBC_TXT))
     v = NDBCBuoy("b", SimClock(), station="44025", key_dir=tmp_path).sample()
     assert v["wave_height_m"] == pytest.approx(1.40)
     assert v["sst_c"] == pytest.approx(21.4)
@@ -364,7 +364,7 @@ CYBERNEWS = {
 def test_firms_fire_picks_brightest_non_low(monkeypatch, tmp_path):
     from gaia.devices.live_open import FirmsFireHotspot
 
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning_text(FIRMS_CSV))
+    stub_get(monkeypatch, _get_returning_text(FIRMS_CSV))
     v = FirmsFireHotspot("firms-fire-01", SimClock(), key_dir=tmp_path).sample()
     assert v["brightness_k"] == pytest.approx(380.0)
     assert v["confidence"] == pytest.approx(90.0)
@@ -375,7 +375,7 @@ def test_firms_fire_picks_brightest_non_low(monkeypatch, tmp_path):
 def test_firms_read_returns_hotspot_cluster(monkeypatch, tmp_path):
     from gaia.devices.live_open import FirmsFireHotspot
 
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning_text(FIRMS_CSV))
+    stub_get(monkeypatch, _get_returning_text(FIRMS_CSV))
     payload = FirmsFireHotspot("firms-fire-01", SimClock(), key_dir=tmp_path).read()
     reading = payload["reading"]
     assert reading["values"]["brightness_k"] == pytest.approx(380.0)
@@ -398,7 +398,7 @@ def test_firms_empty_viewport_attests_global_anchor(monkeypatch, tmp_path):
     from gaia.devices.live_open import FirmsFireHotspot
     from gaia.plausibility import PHYSICS
 
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning_text(FIRMS_CSV))
+    stub_get(monkeypatch, _get_returning_text(FIRMS_CSV))
     dev = FirmsFireHotspot("firms-fire-01", SimClock(), key_dir=tmp_path)
     # Ocean bbox with no detections in the fixture CSV.
     dev.set_query(bbox=(0.0, -10.0, 5.0, -5.0))
@@ -422,7 +422,7 @@ def test_firms_hotspot_pages_resume_idempotent(monkeypatch, tmp_path):
     for i in range(1205):
         lines.append(f"{30 + i * 0.001:.5f},{-120 + (i % 50) * 0.01:.5f},{400 - (i % 100) * 0.1:.1f},h")
     csv = "\n".join(lines) + "\n"
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning_text(csv))
+    stub_get(monkeypatch, _get_returning_text(csv))
     # Tiny page store secret for stable tests (restored after the test).
     monkeypatch.setattr(STORE, "_secret", b"test-hotspot-cursor-secret")
     STORE._sessions.clear()
@@ -456,7 +456,7 @@ def test_firms_hotspot_pages_resume_idempotent(monkeypatch, tmp_path):
 def test_firms_bbox_filters_cluster(monkeypatch, tmp_path):
     from gaia.devices.live_open import FirmsFireHotspot
 
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning_text(FIRMS_CSV))
+    stub_get(monkeypatch, _get_returning_text(FIRMS_CSV))
     # Only the 34.1,-118.2 nominal hotspot is inside this box.
     dev = FirmsFireHotspot("firms-fire-01", SimClock(), key_dir=tmp_path)
     rows = dev.collect_hotspots(
@@ -499,8 +499,8 @@ def test_firms_stratified_spreads_across_grid_cells(tmp_path):
 def test_firms_empty_is_offline(monkeypatch, tmp_path):
     from gaia.devices.live_open import FirmsFireHotspot
 
-    monkeypatch.setattr(
-        livemod.httpx, "get", _get_returning_text("latitude,longitude,confidence\n")
+    stub_get(monkeypatch,
+        _get_returning_text("latitude,longitude,confidence\n")
     )
     with pytest.raises(DeviceOffline):
         FirmsFireHotspot("firms-fire-01", SimClock(), key_dir=tmp_path).sample()
@@ -509,7 +509,7 @@ def test_firms_empty_is_offline(monkeypatch, tmp_path):
 def test_safecast_picks_highest_cpm(monkeypatch, tmp_path):
     from gaia.devices.live_open import SafecastRadiation
 
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(SAFECAST))
+    stub_get(monkeypatch, _get_returning(SAFECAST))
     dev = SafecastRadiation("safecast-01", SimClock(), key_dir=tmp_path)
     v = dev.sample()
     # Non-CPM rows (celcius/status, values 999/500) must not win the headline.
@@ -559,7 +559,7 @@ def test_safecast_archive_drains_more_pages(monkeypatch, tmp_path):
             ]
         return httpx.Response(200, json=payload, request=httpx.Request("GET", url))
 
-    monkeypatch.setattr(livemod.httpx, "get", fake_get)
+    stub_get(monkeypatch, fake_get)
     dev = SafecastRadiation(
         "safecast-melbourne", SimClock(), key_dir=tmp_path, max_age_days=0
     )
@@ -599,7 +599,7 @@ def test_extra_safecast_honors_max_age_zero(tmp_path, monkeypatch):
 def test_cybernews_picks_highest_severity(monkeypatch, tmp_path):
     from gaia.devices.live_open import CyberNewsJamming
 
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(CYBERNEWS))
+    stub_get(monkeypatch, _get_returning(CYBERNEWS))
     v = CyberNewsJamming("cybernews-jam-01", SimClock(), key_dir=tmp_path).sample()
     assert v["severity_score"] == pytest.approx(80.0)
     assert v["latitude"] == pytest.approx(56.0)
@@ -636,7 +636,7 @@ def test_cybernews_filters_closed_events_and_preserves_provenance(monkeypatch, t
             },
         ],
     }
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(payload))
+    stub_get(monkeypatch, _get_returning(payload))
     reading = CyberNewsJamming(
         "cybernews-jam-01", SimClock(), key_dir=tmp_path
     ).read()["reading"]
@@ -665,7 +665,7 @@ def test_cybernews_fails_closed_when_only_historical(monkeypatch, tmp_path):
             }
         ]
     }
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(payload))
+    stub_get(monkeypatch, _get_returning(payload))
     with pytest.raises(DeviceOffline, match="ACTIVE/MONITORING"):
         CyberNewsJamming("cybernews-jam-01", SimClock(), key_dir=tmp_path).read()
 
@@ -692,7 +692,7 @@ def test_feeder_ingest_and_sample(tmp_path):
 
 
 def test_open_meteo_marine(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(OM_MARINE))
+    stub_get(monkeypatch, _get_returning(OM_MARINE))
     v = OpenMeteoMarine(
         "m", SimClock(), latitude=40.70, longitude=-74.01, key_dir=tmp_path,
     ).sample()
@@ -828,7 +828,7 @@ def test_fetch_refuses_redirect_to_foreign_host(monkeypatch, tmp_path):
         assert follow_redirects is False
         return httpx.Response(302, headers={"location": "http://169.254.169.254/"},
                               request=httpx.Request("GET", url))
-    monkeypatch.setattr(livemod.httpx, "get", fake_get)
+    stub_get(monkeypatch, fake_get)
     with pytest.raises(DeviceOffline):
         NWSStation("nws-t", SimClock(), key_dir=tmp_path).sample()
 
@@ -836,13 +836,13 @@ def test_fetch_refuses_redirect_to_foreign_host(monkeypatch, tmp_path):
 def test_transport_error_raises_device_offline(monkeypatch, tmp_path):
     def boom(url, headers=None, timeout=None, **kw):
         raise httpx.ConnectError("no route", request=httpx.Request("GET", url))
-    monkeypatch.setattr(livemod.httpx, "get", boom)
+    stub_get(monkeypatch, boom)
     with pytest.raises(DeviceOffline):
         NWSStation("nws-t", SimClock(), key_dir=tmp_path).read()
 
 
 def test_non_200_raises_device_offline(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning({}, status=503))
+    stub_get(monkeypatch, _get_returning({}, status=503))
     with pytest.raises(DeviceOffline):
         NWSStation("nws-t", SimClock(), key_dir=tmp_path).read()
 
@@ -851,7 +851,7 @@ def test_non_200_raises_device_offline(monkeypatch, tmp_path):
 
 
 def test_live_reading_attested_and_verifies(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(NWS_FULL))
+    stub_get(monkeypatch, _get_returning(NWS_FULL))
     clock = SimClock(realtime=False)
     fleet = Fleet()
     fleet.add(NWSStation("nws-01", clock, station="KNYC",
@@ -866,7 +866,7 @@ def test_live_reading_attested_and_verifies(monkeypatch, tmp_path):
 
 
 def test_uk_carbon_verifies(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(UK_CI))
+    stub_get(monkeypatch, _get_returning(UK_CI))
     clock = SimClock(realtime=False)
     fleet = Fleet()
     fleet.add(UKCarbonIntensity("uk-grid-01", clock, site="live-grid-uk", key_dir=tmp_path))
@@ -880,7 +880,7 @@ def test_uk_carbon_verifies(monkeypatch, tmp_path):
 
 
 def test_spike_on_live_device_is_caught(monkeypatch, tmp_path):
-    monkeypatch.setattr(livemod.httpx, "get", _get_returning(NWS_FULL))
+    stub_get(monkeypatch, _get_returning(NWS_FULL))
     clock = SimClock(realtime=False)
     fleet = Fleet()
     dev = NWSStation("nws-01", clock, station="KNYC",
@@ -972,3 +972,30 @@ def test_build_live_fleet_openaq_when_keyed(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_OPENAQ_LOCATION_ID", "2178")
     fleet = build_live_fleet(SimClock(realtime=True), key_dir=str(tmp_path))
     assert "openaq-01" in {d.device_id for d in fleet.devices()}
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_json_response_stops_at_decoded_byte_limit(tmp_path, monkeypatch, compressed):
+    import gzip
+    from gaia.devices._live_base import LiveDevice
+
+    dev = LiveDevice("test-bounded-json", SimClock(), key_dir=str(tmp_path))
+    dev.max_json_bytes = 100
+    raw = b"x" * (64 * 1024)
+    headers = {"Content-Encoding": "gzip"} if compressed else {}
+
+    def chunks():
+        yield gzip.compress(raw) if compressed else raw
+        if compressed:
+            # Complete one transport chunk. Decoded size must be checked before parsing JSON.
+            yield b""
+        else:
+            pytest.fail("reader requested another chunk after exceeding its byte limit")
+
+    def handle(request):
+        return httpx.Response(200, headers=headers, content=chunks())
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        monkeypatch.setattr(httpx, "stream", client.stream)
+        with pytest.raises(DeviceOffline, match="too large"):
+            dev._fetch("https://api.gios.gov.pl/data")

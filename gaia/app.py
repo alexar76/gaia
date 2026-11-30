@@ -134,6 +134,8 @@ _READ_CAP_BY_TYPE = {
     "FrFuelPrices": "gaia.fuel.price.read@v1",
     "FaaAirportStatus": "gaia.airport.status.read@v1",
     "CbpBorderWait": "gaia.border.wait.read@v1",
+    "CbsaBorderWait": "gaia.border.wait.read@v1",
+    "NifcWfigsIncidents": "gaia.fire.incident.read@v1",
     "VarsomAvalanche": "gaia.avalanche.read@v1",
     "SlfAvalanche": "gaia.avalanche.read@v1",
     "SlfImisSnow": "gaia.snow.read@v1",
@@ -152,6 +154,7 @@ _READ_CAP_BY_TYPE = {
     "EaHydrologyRiver": "gaia.river.read@v1",
     "RwsRiver": "gaia.river.read@v1",
     "UsaceReservoir": "gaia.reservoir.read@v1",
+    "UsbrRiseReservoir": "gaia.reservoir.read@v1",
     "EpaUvIndex": "gaia.uv.read@v1",
     "MetEireannObs": "gaia.weather.read@v1",
     # P7
@@ -172,6 +175,8 @@ _READ_CAP_BY_TYPE = {
     "SgNeaPsiAir": "gaia.air.read@v1",
     "HkoWeather": "gaia.weather.read@v1",
     "IrcelineAir": "gaia.air.read@v1",
+    "GiosAir": "gaia.air.read@v1",
+    "UbaAir": "gaia.air.read@v1",
     # P11
     "AemetWeather": "gaia.weather.read@v1",
     "MeteoSwissWeather": "gaia.weather.read@v1",

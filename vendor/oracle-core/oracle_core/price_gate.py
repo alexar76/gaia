@@ -220,8 +220,7 @@ def parse_trusted_hubs(raw: str) -> dict[str, tuple[str, ...]]:
         url, sep, key = chunk.partition("=")
         hub, key = normalize_url(url), key.strip()
         if not sep or not hub or not _usable_key(key):
-            log.error("%s: ignoring an entry that is not url=<ed25519 key, base64>: %r",
-                      TRUSTED_HUBS_ENV, url.strip()[:80])
+            log.error("%s: ignoring a malformed trusted-hub entry", TRUSTED_HUBS_ENV)
             continue
         keys = out.setdefault(hub, [])
         if key not in keys:

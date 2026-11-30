@@ -170,6 +170,11 @@ _SOURCE_READ_CAPABILITIES = {
     "fr_fuel_prices": "gaia.fuel.price.read@v1",
     "faa_nas_status": "gaia.airport.status.read@v1",
     "cbp_border_wait": "gaia.border.wait.read@v1",
+    "cbsa_border_wait": "gaia.border.wait.read@v1",
+    "nifc_wfigs": "gaia.fire.incident.read@v1",
+    "usbr_rise": "gaia.reservoir.read@v1",
+    "gios_pl_air": "gaia.air.read@v1",
+    "uba_de_air": "gaia.air.read@v1",
     "nve_varsom": "gaia.avalanche.read@v1",
     "slf_avalanche": "gaia.avalanche.read@v1",
     "slf_imis": "gaia.snow.read@v1",
@@ -228,7 +233,7 @@ def _regional_read_handler(runtime: GatewayRuntime, device_id: str):
             raise ValueError(f"unsupported device for this capability: {data['device_id']}")
         keys = ("west", "south", "east", "north")
         if not any(data.get(key) is not None for key in keys):
-            if any(data.get(key) is not None for key in ("offset", "limit", "snapshot_unix")):
+            if any(data.get(key) is not None for key in ("offset", "limit", "snapshot_unix", "snapshot_id")):
                 raise ValueError("pagination requires the original bounding box")
             return runtime.read(device_id)
         if not all(type(data.get(key)) in (int, float) for key in keys):
@@ -237,8 +242,10 @@ def _regional_read_handler(runtime: GatewayRuntime, device_id: str):
         if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
             raise ValueError("invalid bounding box")
         device = runtime.fleet.get(device_id)
-        if device_id in {"ndw-ev-charging-01", "bc-wildfire-01"}:
+        if device_id in {"ndw-ev-charging-01", "bc-wildfire-01", "nifc-wfigs-01"}:
             opts = {key: data[key] for key in ("offset", "limit", "snapshot_unix") if data.get(key) is not None}
+            if device_id == "nifc-wfigs-01" and "snapshot_id" in data:
+                opts["snapshot_id"] = data["snapshot_id"]
             return runtime.fleet.record_reading(device, device.read_bbox(west, south, east, north, **opts))
         return runtime.fleet.record_reading(device, device.read_bbox(west, south, east, north))
 
@@ -1165,6 +1172,7 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
     from gaia.devices.live_p2 import EcccHydrometric, SmhiHydrology
     from gaia.devices.live_p5 import AviationMetar, PegelonlineRiver
     from gaia.devices.live_p6 import EaHydrologyRiver, RwsRiver, UsaceReservoir
+    from gaia.devices.live_usbr import UsbrRiseReservoir
     from gaia.devices.live_p7 import NrwRiver, SepaRiver
     from gaia.devices.live_p8 import CdipWave, IcosGhg
     from gaia.devices.live_p9 import EhydRiver, HubEauRiver
@@ -1258,14 +1266,17 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
             price_per_call_usd=0.001, p50_latency_ms=120,
         ))
     reservoir_ids = [
-        d.device_id for d in runtime.fleet.devices() if isinstance(d, UsaceReservoir)
+        d.device_id for d in runtime.fleet.devices()
+        if isinstance(d, (UsaceReservoir, UsbrRiseReservoir))
     ]
     if reservoir_ids:
         caps.append(Capability(
             capability_id="gaia.reservoir.read@v1",
-            description="Live USACE CWMS reservoir pool elevation and storage (U.S. public "
-                        f"domain). Default device_id={reservoir_ids[0]}. Ed25519-attested.",
-            handler=_read_handler(runtime, reservoir_ids[0]),
+            description="Live reservoir pool elevation and storage from USACE CWMS and USBR RISE "
+                        "(U.S. public domain). Reservoir elev/storage is not a river stage gauge. "
+                        f"Select {', '.join(reservoir_ids)}. Default device_id={reservoir_ids[0]}. "
+                        "Ed25519-attested.",
+            handler=_read_handler(runtime, reservoir_ids[0], allowed_devices=tuple(reservoir_ids)),
             product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
             price_per_call_usd=0.001, p50_latency_ms=180,
         ))
@@ -1610,7 +1621,7 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
         ))
 
     from gaia.devices.live_alpine import SlfAvalanche, VarsomAvalanche
-    from gaia.devices.live_travel import CbpBorderWait, FaaAirportStatus, FrFuelPrices
+    from gaia.devices.live_travel import CbsaBorderWait, CbpBorderWait, FaaAirportStatus, FrFuelPrices
 
     def _ids_of(*types: type) -> tuple[str, ...]:
         return tuple(d.device_id for d in runtime.fleet.devices() if isinstance(d, types))
@@ -1639,13 +1650,14 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
             product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
             price_per_call_usd=0.002, p50_latency_ms=300,
         ))
-    border_ids = _ids_of(CbpBorderWait)
+    border_ids = _ids_of(CbpBorderWait, CbsaBorderWait)
     if border_ids:
         caps.append(Capability(
             capability_id="gaia.border.wait.read@v1",
-            description="U.S. Customs and Border Protection wait times at a land crossing from Mexico or Canada "
-                        "(U.S. Government work): estimated delay in minutes and open standard lanes for "
-                        "passenger vehicles, commercial vehicles and pedestrians, entering the United States. "
+            description="Land-border wait times: CBP estimates for traffic entering the United States "
+                        "(U.S. Government work; passenger, commercial and pedestrian standard lanes) and "
+                        "CBSA estimates for traffic entering Canada (Open Government Licence – Canada; "
+                        "Canada-bound travellers and commercial flows only). "
                         f"Select {', '.join(border_ids)}. Default device_id={border_ids[0]}. Ed25519-attested.",
             handler=_read_handler(runtime, border_ids[0], allowed_devices=border_ids),
             product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
@@ -1726,6 +1738,8 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
          "NDW DOT-NL public EV charging locations in the Netherlands (CC0 1.0). Available connectors by type and power. Defaults to a Utrecht pilot; use a bounding box up to 4 square degrees and the returned pagination fields for dense areas.", True),
         ("gaia.fire.perimeters.read@v1", "bc-wildfire-01",
          "BC Wildfire Service British Columbia active wildfire locations and available reported fire perimeters (Open Government Licence – British Columbia). Feed updates and perimeter observation dates are distinct. Optional bounding box and pagination.", True),
+        ("gaia.fire.incident.read@v1", "nifc-wfigs-01",
+         "NIFC WFIGS current wildfire incident locations for the United States (U.S. public domain): published incident points with reported size and containment. Not FIRMS satellite hotspots and not BC Wildfire perimeters. Optional bounding box and pagination.", True),
         ("gaia.storm.reports.read@v1", "noaa-spc-storm-reports-01",
          "NOAA NWS Storm Prediction Center Local Storm Reports, preliminary tornado, hail and wind events in a rolling 24-hour window (U.S. public domain).", False),
         ("gaia.volcanic.ash.read@v1", "noaa-vaac-ash-01",
@@ -1736,12 +1750,17 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
         if not _has(device_id):
             continue
         schema = _REGIONAL_IN if regional else _DEVICE_IN
-        if device_id in {"ndw-ev-charging-01", "bc-wildfire-01"}:
+        if device_id in {"ndw-ev-charging-01", "bc-wildfire-01", "nifc-wfigs-01"}:
             schema = {**schema, "properties": {**schema["properties"],
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 500},
                 "snapshot_unix": {"type": "number", "description": "Snapshot token returned on the first page"},
             }}
+        if device_id == "nifc-wfigs-01":
+            schema["properties"]["snapshot_id"] = {
+                "type": "string", "pattern": "^[0-9a-f]{64}$",
+                "description": "For subsequent pages send the original bbox, snapshot_unix and snapshot_id.",
+            }
         caps.append(Capability(
             capability_id=capability,
             description=f"{description} Device {device_id}. Ed25519-attested.",

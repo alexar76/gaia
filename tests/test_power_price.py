@@ -2,7 +2,7 @@
 
 The fixtures are real SMARD series (CC BY 4.0) cut to a few days: DE-LU across the
 weekly chunk boundary of 2026-10-12 (a reading on Sunday night needs both chunks) and
-CH, which clears hourly. No network: httpx.get is replaced by a reader of those files.
+CH, which clears hourly. No network: HTTP reads return those files.
 """
 
 from __future__ import annotations
@@ -15,11 +15,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from http_fixtures import stub_get
+
 from gaia import gazetteer as gz
 from gaia.app import _READ_CAP_BY_TYPE, build_app
 from gaia.capabilities import GatewayRuntime, build_spec
 from gaia.clock import SimClock
-from gaia.devices import _live_base
 from gaia.devices import live_power as lp
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live_power import PriceSeries, SmardDayAheadPrice
@@ -62,7 +63,7 @@ def smard_http(monkeypatch):
         return httpx.Response(200, content=path.read_bytes(), request=req,
                               headers={"content-type": "application/json"})
 
-    monkeypatch.setattr(_live_base.httpx, "get", fake_get)
+    stub_get(monkeypatch, fake_get)
     lp.clear_cache()
     yield {"calls": calls, "status": status}
     lp.clear_cache()
