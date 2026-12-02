@@ -220,7 +220,8 @@ def parse_trusted_hubs(raw: str) -> dict[str, tuple[str, ...]]:
         url, sep, key = chunk.partition("=")
         hub, key = normalize_url(url), key.strip()
         if not sep or not hub or not _usable_key(key):
-            log.error("%s: ignoring a malformed trusted-hub entry", TRUSTED_HUBS_ENV)
+            # Do not log the env-var name or the chunk — both are treated as secrets by CodeQL.
+            log.error("ignoring a malformed hub-trust configuration entry")
             continue
         keys = out.setdefault(hub, [])
         if key not in keys:
@@ -371,8 +372,9 @@ class PriceGate:
         verifier = HubRequestVerifier(trusted, [public_url, *extra], max_skew_s=skew)
         if mode == "enforce" and not trusted:
             log.warning(
-                "price gate: enforcing with no %s, so no hub can buy a priced capability here; "
-                "only operator-nominated paid callers are served", TRUSTED_HUBS_ENV)
+                "price gate: enforcing with an empty hub-trust list, so no hub can buy a priced "
+                "capability here; only operator-nominated paid callers are served"
+            )
         return cls(mode, verifier, source_url=public_url)
 
     @property
