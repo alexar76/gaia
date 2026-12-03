@@ -210,3 +210,31 @@ def test_caller_supplied_zero_bar_cannot_advance_the_high_water(client, rt):
     assert settled["verified"] is True, (
         "the zero-bar call advanced the high-water and staled a genuine reading"
     )
+
+
+# ── Audit 2026-12-02: production is any true AIFACTORY_PROD; verify cannot be opened in it ──────────
+
+
+@pytest.mark.parametrize("prod", ["1", "true", "yes"])
+def test_verify_needs_a_token_in_production_whatever_gaia_verify_auth_says(rt, tmp_path, monkeypatch, prod):
+    monkeypatch.setenv("AIFACTORY_PROD", prod)
+    monkeypatch.setenv("GAIA_VERIFY_AUTH", "0")
+    monkeypatch.delenv("GAIA_VERIFY_TOKEN", raising=False)
+    monkeypatch.setenv("GAIA_SIGNING_KEY_PATH", str(tmp_path / "gw-prod.key"))
+    with TestClient(build_app(rt, public_url="http://gaia.test")) as c:
+        assert c.post("/v1/verify", json={"input": "x"}).status_code == 503
+        assert c.post("/sim/fault", json={"device_id": "ws-01", "kind": "spike"}).status_code == 404
+    monkeypatch.setenv("GAIA_VERIFY_TOKEN", "v-token")
+    with TestClient(build_app(rt, public_url="http://gaia.test")) as c:
+        assert c.post("/v1/verify", json={"input": "x"}).status_code == 401
+        assert c.post("/v1/verify", json={"input": "x"}, headers={"Authorization": "Bearer v-token"}).status_code == 200
+
+
+def test_a_feeder_device_with_its_own_token_refuses_the_shared_one(monkeypatch):
+    from gaia.devices.feeder import feeder_token
+
+    monkeypatch.setenv("GAIA_FEEDER_TOKEN", "shared")
+    monkeypatch.setenv("GAIA_FEEDER_TOKEN__FEEDER_IOT_01", "iot-only")
+    assert feeder_token("feeder-iot-01") == "iot-only"
+    assert feeder_token("feeder-adsb-01") == "shared" and feeder_token() == "shared"
+    assert feeder_token("x" * 500) == "shared"

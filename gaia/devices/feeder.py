@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from typing import Any
@@ -231,7 +232,15 @@ def register_feeders(fleet: Any, clock: SimClock, *, key_dir: str) -> dict[str, 
     return out
 
 
-def feeder_token() -> str:
+def feeder_token(device_id: str | None = None) -> str:
+    """The token a push must carry. ``GAIA_FEEDER_TOKEN__<DEVICE>`` (the id in capitals, every other
+    character an underscore: feeder-iot-01 -> GAIA_FEEDER_TOKEN__FEEDER_IOT_01) is that device's own token;
+    without it the shared ``GAIA_FEEDER_TOKEN`` applies. One shared token let whoever held it write every
+    feeder device."""
+    if device_id and len(device_id) <= 128:
+        own = os.environ.get("GAIA_FEEDER_TOKEN__" + re.sub(r"[^A-Za-z0-9]", "_", device_id).upper(), "").strip()
+        if own:
+            return own
     return os.environ.get("GAIA_FEEDER_TOKEN", "").strip()
 
 

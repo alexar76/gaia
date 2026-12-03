@@ -507,6 +507,7 @@ Open-Meteo instance <origin>`) — provenance is never implied in this fleet.
 | `GAIA_GNSS_GA_ENABLED` | `1` | Geoscience Australia GNSS station metadata |
 | `GAIA_FEEDER_ENABLED` | `0` | Own edge ADS-B/AIS/IoT devices |
 | `GAIA_FEEDER_TOKEN` | empty | Bearer token for `/feeder/v1/ingest` |
+| `GAIA_FEEDER_TOKEN__<DEVICE>` | empty | That device's own token (`feeder-iot-01` → `GAIA_FEEDER_TOKEN__FEEDER_IOT_01`); when set, the shared token no longer writes that device |
 | `GAIA_EONET_ENABLED` | `1` | NASA EONET events |
 | `GAIA_SWPC_ENABLED` | `1` | NOAA SWPC Kp + OVATION |
 | `GAIA_GLM_ENABLED` | `1` | GOES GLM (needs h5py) |

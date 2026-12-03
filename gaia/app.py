@@ -27,6 +27,12 @@ def _truthy(val: str) -> bool:
     return val.strip().lower() in ("1", "true", "yes", "on")
 
 
+def production() -> bool:
+    """AIFACTORY_PROD set to any true value. It was compared with "1" alone, so "true" ran as a dev box:
+    /sim/* mounted and /v1/verify open."""
+    return _truthy(os.environ.get("AIFACTORY_PROD", ""))
+
+
 def sim_control_enabled() -> bool:
     """Whether the /sim/* control plane is mounted.
 
@@ -36,7 +42,7 @@ def sim_control_enabled() -> bool:
     explicit = os.environ.get("GAIA_SIM_CONTROL", "").strip()
     if explicit:
         return _truthy(explicit)
-    return os.environ.get("AIFACTORY_PROD", "").strip() != "1"
+    return not production()
 
 
 def verify_token() -> str:
@@ -56,10 +62,9 @@ def verify_token_required() -> bool:
     be open to the internet, and iot.modelmarket.dev proxies /v1/ with no auth at
     all. Same fail-closed-in-prod convention as /sim/* and /feeder/v1/ingest.
     """
-    explicit = os.environ.get("GAIA_VERIFY_AUTH", "").strip()
-    if explicit:
-        return _truthy(explicit)
-    return os.environ.get("AIFACTORY_PROD", "").strip() == "1"
+    if production():
+        return True   # GAIA_VERIFY_AUTH=0 does not open it in production
+    return _truthy(os.environ.get("GAIA_VERIFY_AUTH", ""))
 
 _READ_CAP_BY_TYPE = {
     "WeatherStationSim": "gaia.weather.read@v1",
@@ -454,7 +459,9 @@ def build_app(runtime: GatewayRuntime | None = None,
             _limit(aux_limiter, request)
             from gaia.devices.feeder import FeederDevice, feeder_token, ingest
 
-            token = feeder_token()
+            # A device with a token of its own takes only that one; the shared token then writes
+            # only the devices that have none.
+            token = feeder_token(body.device_id)
             if not token:
                 raise HTTPException(
                     status_code=503,
