@@ -907,6 +907,39 @@ APPROVED_SOURCES: dict[str, SourcePolicy] = {
         ("download.geonames.org",),
         licence_url="https://creativecommons.org/licenses/by/4.0/",
     ),
+    "syke_hydrology": SourcePolicy(
+        "syke_hydrology", "SYKE Finland Hydrologiarajapinta", "CC BY 4.0",
+        "Commercial reuse is permitted with attribution to Syke (Finnish Environment Institute). "
+        "Finnish in-situ hydrology only; daily provisional discharge, not a flood warning.",
+        "Syke · CC BY 4.0",
+        ("rajapinnat.ymparisto.fi",),
+        licence_url="https://creativecommons.org/licenses/by/4.0/",
+    ),
+    "autobahn_de": SourcePolicy(
+        "autobahn_de", "BASt / verkehr.autobahn.de Autobahn traffic warnings", "GeoNutzV §2",
+        "Federal geodata may be used commercially under GeoNutzV §2 with source credit. "
+        "Congestion and incident notices only — warning ≠ gauge.",
+        "BASt / verkehr.autobahn.de · GeoNutzV §2",
+        ("verkehr.autobahn.de",),
+        licence_url="https://www.geoportal.de/SharedDocs/Downloads/DE/GeoNutzV.pdf",
+    ),
+    "trafikverket_road": SourcePolicy(
+        "trafikverket_road", "Trafikverket Open API road weather", "CC0 1.0",
+        "Trafikverket open data may be reused freely (CC0). Swedish roadside weather only; "
+        "requires an operator API key (GAIA_TRAFIKVERKET_API_KEY).",
+        "Trafikverket · CC0 1.0",
+        ("api.trafikinfo.trafikverket.se",),
+        requires_operator_account=True,
+        licence_url="https://www.trafikverket.se/en/startpage/services/services/open-data/",
+    ),
+    "chmi_air": SourcePolicy(
+        "chmi_air", "ČHMÚ Czech air quality (opendata.chmi.cz)", "CC BY 4.0",
+        "Commercial reuse is permitted with attribution to ČHMÚ. Czech in-situ PM2.5 only; "
+        "distinct from cz-wx-* weather pins on the same host.",
+        "ČHMÚ · CC BY 4.0",
+        ("opendata.chmi.cz",),
+        licence_url="https://creativecommons.org/licenses/by/4.0/",
+    ),
 }
 
 

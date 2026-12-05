@@ -175,6 +175,10 @@ _SOURCE_READ_CAPABILITIES = {
     "usbr_rise": "gaia.reservoir.read@v1",
     "gios_pl_air": "gaia.air.read@v1",
     "uba_de_air": "gaia.air.read@v1",
+    "chmi_air": "gaia.air.read@v1",
+    "syke_hydrology": "gaia.river.read@v1",
+    "autobahn_de": "gaia.road.events.read@v1",
+    "trafikverket_road": "gaia.road.read@v1",
     "nve_varsom": "gaia.avalanche.read@v1",
     "slf_avalanche": "gaia.avalanche.read@v1",
     "slf_imis": "gaia.snow.read@v1",
@@ -1107,7 +1111,9 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
                         "latitude/longitude as a Sensor.Community area query (ODbL — cite; "
                         "empty area → offline; crowd density ≠ global). Also Singapore PSI "
                         "sg-psi-*-01 (Open Data Licence), IRCELINE be-aq-*-01 (CC BY 4.0), "
-                        "and Hong Kong EPD AQHI hk-aqhi-*-01 (DATA.GOV.HK; health index, not PM2.5). "
+                        "Hong Kong EPD AQHI hk-aqhi-*-01 (DATA.GOV.HK; health index, not PM2.5), "
+                        "GIOŚ pl-aq-*-01 (CC BY 4.0), UBA de-aq-*-01 (dl-de/by-2.0), and "
+                        "ČHMÚ cz-aq-*-01 (CC BY 4.0; Czech in-situ PM2.5, not cz-wx-* weather). "
                         "Other device_ids remain fixed. Demo-site simulator aq-01 answers "
                         "only to its device_id (and to an empty call on a simulator-only GAIA).",
             handler=_air_read_handler(runtime, "aq-01"),
@@ -1166,6 +1172,7 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
     from gaia.devices.live import NDBCBuoy, NOAATideStation, OpenMeteoMarine, USGSRiverGauge
     from gaia.devices.live_arso_hydro import ArsoRiverGauge
     from gaia.devices.live_chmi_hydro import ChmiRiverGauge
+    from gaia.devices.live_syke import SykeRiverGauge
     from gaia.devices.live_geonet_coastal import GeonetCoastalGauge
     from gaia.devices.live_kartverket_tide import KartverketTideGauge
     from gaia.devices.live_p1 import UhslcTide
@@ -1235,7 +1242,7 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
             (
                 USGSRiverGauge, EcccHydrometric, SmhiHydrology, PegelonlineRiver,
                 EaHydrologyRiver, RwsRiver, SepaRiver, NrwRiver, HubEauRiver, EhydRiver,
-                BafuRiver, LhmtRiver, LvgmcRiver, OpwRiver, ChmiRiverGauge,
+                BafuRiver, LhmtRiver, LvgmcRiver, OpwRiver, ChmiRiverGauge, SykeRiverGauge,
             ),
         )
     ]
@@ -1247,6 +1254,12 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
                             f"and discharge at {', '.join(chmi_ids)}. " if chmi_ids else "")
         arso_description = ("Slovenian Environment Agency ARSO, preliminary paired stage and discharge at "
                             f"{', '.join(arso_ids)}. " if arso_ids else "")
+        syke_ids = [device_id for device_id in river_ids if device_id.startswith("syke-")]
+        syke_description = (
+            "Finnish Environment Institute SYKE Hydrologiarajapinta syke-*-01 (CC BY 4.0 — cite Syke; "
+            f"daily provisional discharge at {', '.join(syke_ids)}; not a flood warning). "
+            if syke_ids else ""
+        )
         caps.append(Capability(
             capability_id="gaia.river.read@v1",
             description="Live river-gauge relay — USGS NWIS, ECCC hydrometric (End-use "
@@ -1259,6 +1272,7 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
                         "Lithuania LHMT lt-hydro-*-01 (CC BY-SA 4.0), Latvia LVGMC "
                         "lv-hydro-*-01 (CC0-1.0), and/or Ireland OPW ie-river-*-01 "
                         f"(CC BY 4.0; stations >41000 excluded). {chmi_description}{arso_description}"
+                        f"{syke_description}"
                         "Discharge (m³/s) + stage when the "
                         f"upstream publishes it. Default device_id={river_ids[0]}. Ed25519-attested.",
             handler=_read_handler(runtime, river_ids[0]),
@@ -1588,21 +1602,35 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
             product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
             price_per_call_usd=0.001, p50_latency_ms=150,
         ))
-    if _has("fintraffic-road-01"):
+    road_weather_ids = tuple(
+        device_id for device_id in ("fintraffic-road-01", "trafikverket-road-01") if _has(device_id)
+    )
+    if road_weather_ids:
+        road_weather_bits = []
+        if "fintraffic-road-01" in road_weather_ids:
+            road_weather_bits.append("Fintraffic Digitraffic (CC BY 4.0 — credit Fintraffic; Finland only)")
+        if "trafikverket-road-01" in road_weather_ids:
+            road_weather_bits.append(
+                "Trafikverket WeatherMeasurepoint (CC0; Sweden only; needs GAIA_TRAFIKVERKET_API_KEY)"
+            )
         caps.append(Capability(
             capability_id="gaia.road.read@v1",
-            description="Live Fintraffic Digitraffic road-weather station cluster (CC BY 4.0 — "
-                        "credit Fintraffic). Finnish roads only — not AIS, not EU traffic. "
-                        "device_id=fintraffic-road-01. Ed25519-attested.",
-            handler=_read_handler(runtime, "fintraffic-road-01"),
+            description="Live roadside weather station clusters: "
+                        f"{'; '.join(road_weather_bits)}. Not AIS, not incident notices. "
+                        f"Select {', '.join(road_weather_ids)}. Default device_id={road_weather_ids[0]}. "
+                        "Ed25519-attested.",
+            handler=_read_handler(runtime, road_weather_ids[0], allowed_devices=road_weather_ids),
             product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
             price_per_call_usd=0.002, p50_latency_ms=300,
         ))
     finnish_road_ids = ("fintraffic-road-announcements-01", "fintraffic-roadworks-01")
     dutch_road_ids = ("ndw-road-srti-01", "ndw-road-closures-01")
     toronto_road_id = "toronto-road-restrictions-01"
-    road_event_ids = tuple(device_id for device_id in (*finnish_road_ids, *dutch_road_ids, toronto_road_id)
-                           if _has(device_id))
+    autobahn_road_id = "autobahn-road-warnings-01"
+    road_event_ids = tuple(
+        device_id for device_id in (*finnish_road_ids, *dutch_road_ids, toronto_road_id, autobahn_road_id)
+        if _has(device_id)
+    )
     if road_event_ids:
         providers = []
         if any(device_id in road_event_ids for device_id in finnish_road_ids):
@@ -1611,6 +1639,8 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
             providers.append("NDW Dutch safety notices and closures (CC0 1.0)")
         if toronto_road_id in road_event_ids:
             providers.append("City of Toronto reported road restrictions and closures (Open Government Licence – Toronto)")
+        if autobahn_road_id in road_event_ids:
+            providers.append("BASt German Autobahn congestion/incident warnings (GeoNutzV §2; warning ≠ gauge)")
         caps.append(Capability(
             capability_id="gaia.road.events.read@v1",
             description=f"Road notices within published validity, with source geometry. {'; '.join(providers)}. "

@@ -1045,6 +1045,30 @@ def build_live_fleet(clock: SimClock, key_dir: str = "data/devices") -> Fleet:
     if n_usbr:
         log.info("Registered %s USBR RISE LIVE relay(s)", n_usbr)
 
+    from gaia.devices.live_syke import register_syke_relays
+
+    n_syke = register_syke_relays(fleet, clock, key_dir=key_dir)
+    if n_syke:
+        log.info("Registered %s SYKE LIVE relay(s)", n_syke)
+
+    from gaia.devices.live_autobahn import register_autobahn_relays
+
+    n_autobahn = register_autobahn_relays(fleet, clock, key_dir=key_dir)
+    if n_autobahn:
+        log.info("Registered %s Autobahn LIVE relay(s)", n_autobahn)
+
+    from gaia.devices.live_trafikverket import register_trafikverket_relays
+
+    n_tv = register_trafikverket_relays(fleet, clock, key_dir=key_dir)
+    if n_tv:
+        log.info("Registered %s Trafikverket LIVE relay(s)", n_tv)
+
+    from gaia.devices.live_chmi_air import register_chmi_air_relays
+
+    n_chmi_air = register_chmi_air_relays(fleet, clock, key_dir=key_dir)
+    if n_chmi_air:
+        log.info("Registered %s ČHMÚ air LIVE relay(s)", n_chmi_air)
+
     from gaia.devices.live_p11 import register_p11_relays
 
     n_p11 = register_p11_relays(fleet, clock, key_dir=key_dir)

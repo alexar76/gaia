@@ -185,6 +185,11 @@ ALLOWED_HOSTS = frozenset({
     # Sentinel-2 L2A (Copernicus, free/full/open): Earth Search STAC + AWS Open Data COGs
     "earth-search.aws.element84.com",
     "sentinel-cogs.s3.us-west-2.amazonaws.com",
+    # SYKE FI hydro, Autobahn DE notices, Trafikverket SE road weather (2026-12-05)
+    "rajapinnat.ymparisto.fi",
+    "verkehr.autobahn.de",
+    "api.trafikinfo.trafikverket.se",
+    # ČHMÚ air already shares opendata.chmi.cz with chmi hydrology
 })
 
 # Backward-compatible private alias used throughout live.py / tests.
