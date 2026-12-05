@@ -1,6 +1,7 @@
 import { Component, ReactNode, Suspense } from "react";
 import { CosmicCanvas } from "./CosmicCanvas";
 import Scene from "./scenes/gaia";
+import { LangSwitcher, LocaleProvider, translate, initialLocale, useLocale } from "./i18n";
 
 /* GAIA — physical-world oracle gateway.
  *
@@ -13,21 +14,31 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { err: string | n
   static getDerivedStateFromError(e: any) { return { err: String(e?.message || e) }; }
   render() {
     if (this.state.err)
-      return <div style={{ position: "fixed", left: 30, bottom: 60, color: "#ef4444", fontSize: 12, zIndex: 10 }}>scene error: {this.state.err}</div>;
+      return <div style={{ position: "fixed", left: 30, bottom: 60, color: "#ef4444", fontSize: 12, zIndex: 10 }}>{translate(initialLocale(), "scene_error")}: {this.state.err}</div>;
     return this.props.children;
   }
 }
 
 export function App() {
   return (
+    <LocaleProvider>
+      <Page />
+    </LocaleProvider>
+  );
+}
+
+function Page() {
+  const { t } = useLocale();
+  return (
     <>
       <div className="overlay">
         <h1>GAIA</h1>
-        <p>physical-world oracle gateway · pay-on-verified sensor fleet</p>
+        <p>{t("subtitle")}</p>
       </div>
+      <LangSwitcher />
       <div className="legend">
-        <div className="row capture"><span className="dot" /> verified → escrow captured</div>
-        <div className="row refund"><span className="dot" /> refused → payment refunded</div>
+        <div className="row capture"><span className="dot" /> {t("legend_capture")}</div>
+        <div className="row refund"><span className="dot" /> {t("legend_refund")}</div>
       </div>
       <ErrorBoundary>
         <Suspense fallback={null}>

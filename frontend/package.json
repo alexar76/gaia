@@ -25,5 +25,8 @@
     "@vitejs/plugin-react": "^6.2.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.6"
+  },
+  "overrides": {
+    "cross-spawn@>=7.0.0 <7.1.0": "7.1.2"
   }
 }

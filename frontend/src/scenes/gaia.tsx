@@ -1,7 +1,8 @@
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Billboard, Line, Text } from "@react-three/drei";
 import * as THREE from "three";
+import { useLocale } from "../i18n";
 
 /* ===========================================================================
  *  GAIA — THE LIVING SENSOR FLEET (signature 3D scene)
@@ -130,6 +131,10 @@ function energyPower(t: number, hour: number) {
 
 export default function Scene() {
   const group = useRef<THREE.Group>(null);
+  // Texts are written into troika labels inside useFrame, so the frame loop reads the current language from a ref.
+  const { lang, t } = useLocale();
+  const tRef = useRef(t);
+  tRef.current = t;
 
   // verifier core + verdict bursts
   const coreRef = useRef<THREE.Mesh>(null);
@@ -220,7 +225,18 @@ export default function Scene() {
   );
 
   // pay-on-verified pulse state.
-  const pulse = useMemo(() => ({ lastCount: -1, captured: 0 }), []);
+  const pulse = useMemo(() => ({ lastCount: -1, captured: 0, lastId: "ws-01", lastRefund: false }), []);
+
+  const verdictText = (id: string, refund: boolean) =>
+    refund ? tRef.current("verdict_refund", { id }) : tRef.current("verdict_ok", { id, amount: "0.001" });
+  const tallyText = () => tRef.current("tally", { amount: pulse.captured.toFixed(3) });
+
+  // A language switch rewrites the two imperatively-set labels at once, not at the next pulse.
+  useEffect(() => {
+    if (verdictLabel.current) { verdictLabel.current.text = verdictText(pulse.lastId, pulse.lastRefund); verdictLabel.current.sync(); }
+    if (tallyLabel.current) { tallyLabel.current.text = tallyText(); tallyLabel.current.sync(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lang]);
 
   // label throttle.
   const labelClock = useRef(0);
@@ -273,15 +289,15 @@ export default function Scene() {
     if (count !== pulse.lastCount && count >= 0) {
       pulse.lastCount = count;
       if (!refund) pulse.captured += 0.001;
+      pulse.lastId = srcDev.id;
+      pulse.lastRefund = refund;
       if (verdictLabel.current) {
-        verdictLabel.current.text = refund
-          ? `${srcDev.id} · refused · refunded`
-          : `${srcDev.id} · verified · captured $0.001`;
+        verdictLabel.current.text = verdictText(srcDev.id, refund);
         verdictLabel.current.color = refund ? "#ef4444" : "#22c55e";
         verdictLabel.current.sync();
       }
       if (tallyLabel.current) {
-        tallyLabel.current.text = `pay-on-verified · Metis-gated escrow · settled $${pulse.captured.toFixed(3)}`;
+        tallyLabel.current.text = tallyText();
         tallyLabel.current.sync();
       }
     }
@@ -718,7 +734,7 @@ export default function Scene() {
           outlineColor="#04030f"
           letterSpacing={0.14}
         >
-          PLAUSIBILITY VERIFIER
+          {t("verifier")}
         </Text>
       </Billboard>
       <Billboard position={[CORE.x, CORE.y - 1.7, CORE.z]}>
@@ -732,7 +748,7 @@ export default function Scene() {
           outlineColor="#04030f"
           letterSpacing={0.05}
         >
-          ws-01 · verified · captured $0.001
+          {verdictText("ws-01", false)}
         </Text>
       </Billboard>
       <Billboard position={[CORE.x, CORE.y - 2.4, CORE.z]}>
@@ -746,7 +762,7 @@ export default function Scene() {
           outlineColor="#04030f"
           letterSpacing={0.06}
         >
-          pay-on-verified · Metis-gated escrow · settled $0.000
+          {t("tally", { amount: "0.000" })}
         </Text>
       </Billboard>
     </group>
