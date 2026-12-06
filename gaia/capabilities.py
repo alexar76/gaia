@@ -54,8 +54,12 @@ class GatewayRuntime:
     ):
         live = os.environ.get("GAIA_ENABLE_LIVE", "").strip().lower() in ("1", "true", "yes", "on")
         # Live relays stamp wall-clock fetch time; frozen sim-time would fail
-        # freshness / rate checks against real upstream observations.
-        self.clock = SimClock(start_epoch, realtime=live)
+        # freshness / rate checks against real upstream observations. Real actuators
+        # (a plug, a charger) report in real time too: their command records, meter
+        # readings and energy registers must share one clock that moves.
+        from gaia.actuation import real_actuators_listed
+
+        self.clock = SimClock(start_epoch, realtime=live or real_actuators_listed())
         self.tick_s = tick_s
         self.autotick = autotick
         self.fleet = Fleet()

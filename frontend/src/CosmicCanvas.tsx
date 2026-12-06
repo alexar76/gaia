@@ -51,6 +51,10 @@ function Nebula() {
   );
 }
 
+/** Read by the scene's frame loop: while paused it changes nothing, so nothing (troika labels included) asks for
+ *  another frame and the "demand" loop really stops. A plain object, not React state: useFrame runs outside React. */
+export const motion = { paused: false };
+
 export interface CosmicCanvasProps {
   children: ReactNode;
   camera?: [number, number, number];
@@ -59,6 +63,8 @@ export interface CosmicCanvasProps {
   autoRotateSpeed?: number;
   bloom?: number;
   controls?: boolean;
+  /** Stop the animation: render on demand (one still frame, redrawn when the view is dragged). */
+  paused?: boolean;
 }
 
 /** Shared cosmic environment (nebula + starfields + sparkles + bloom + lights).
@@ -71,9 +77,11 @@ export function CosmicCanvas({
   autoRotateSpeed = 0.26,
   bloom = 1.02,
   controls = true,
+  paused = false,
 }: CosmicCanvasProps) {
+  motion.paused = paused;
   return (
-    <Canvas camera={{ position: camera, fov }} dpr={[1, 2]}
+    <Canvas camera={{ position: camera, fov }} dpr={[1, 2]} frameloop={paused ? "demand" : "always"}
       gl={{ antialias: true, alpha: false, powerPreference: "high-performance" }}>
       <color attach="background" args={["#04030f"]} />
       <fog attach="fog" args={["#04030f", 26, 72]} />
@@ -93,7 +101,7 @@ export function CosmicCanvas({
       </EffectComposer>
       {controls && (
         <OrbitControls enablePan={false} maxDistance={34} minDistance={7}
-          autoRotate={autoRotate} autoRotateSpeed={autoRotateSpeed} />
+          autoRotate={autoRotate && !paused} autoRotateSpeed={autoRotateSpeed} />
       )}
     </Canvas>
   );

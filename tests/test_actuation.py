@@ -25,7 +25,7 @@ from gaia.app import build_app
 from gaia.capabilities import GatewayRuntime, build_spec
 from gaia.clock import SimClock
 from gaia.devices.base import DeviceOffline
-from gaia.devices.plug import MqttLink, SmartPlugSim, TasmotaPlug, pulse_time
+from gaia.devices.plug import MqttLink, ShellyPlug, SmartPlugSim, TasmotaPlug, pulse_time
 from gaia.fleet import Fleet
 from gaia.payer_identity import Caller
 from gaia.plausibility import PlausibilityVerifier
@@ -470,6 +470,216 @@ def test_a_plug_topic_is_one_word_never_a_wildcard(tmp_path, topic):
     link = MqttLink("mqtt://b:1883", client_factory=FakeMqtt)
     with pytest.raises(ValueError, match="one word"):
         TasmotaPlug("p", SimClock(), link=link, topic=topic, key_dir=str(tmp_path))
+
+
+# ── Tasmota: one relay of a multi-relay device ─────────────────────────────────
+
+
+class FakeTasmotaDual(FakeMqtt):
+    """A two-relay Tasmota with a per-channel meter (Power/Current/Total lists)."""
+
+    def __init__(self, per_channel_total=True, lists=True):
+        super().__init__()
+        self.relays = [False, False]
+        self.per_channel_total = per_channel_total
+        self.lists = lists
+
+    def publish(self, topic, payload, qos=0):
+        self.published.append((topic, payload))
+        if topic.endswith("/Backlog") and "Power2 ON" in payload:
+            self.relays[1] = True
+            self._deliver("stat/dual/RESULT", json.dumps({"POWER2": "ON"}))
+        elif topic.endswith("/Power2") and payload == "OFF":
+            self.relays[1] = False
+            self._deliver("stat/dual/POWER2", "OFF")
+        elif topic.endswith("/Status") and payload == "8":
+            powers = [12.0 if self.relays[0] else 0.2, 1490.0 if self.relays[1] else 0.4]
+            energy = {"Voltage": 230.0}
+            if self.lists:
+                energy.update({"Power": powers, "Current": [round(p / 230, 3) for p in powers]})
+            else:
+                energy.update({"Power": sum(powers), "Current": round(sum(powers) / 230, 3)})
+            energy["Total"] = [1.5, 8.25] if self.per_channel_total else 9.75
+            self._deliver("stat/dual/STATUS8", json.dumps({"StatusSNS": {"ENERGY": energy}}))
+
+
+def _dual(tmp_path, **kw):
+    fake = FakeTasmotaDual(**kw)
+    link = MqttLink("mqtt://broker.local:1883", client_factory=lambda: fake)
+    link.start()
+    plug = TasmotaPlug("boiler-1", SimClock(start_epoch=T0), link=link, topic="dual", channel=2,
+                       key_dir=str(tmp_path))
+    return fake, plug
+
+
+def test_tasmota_channel_two_switches_and_reads_its_own_relay(tmp_path):
+    fake, plug = _dual(tmp_path)
+    plug.set_relay(True, 600)
+    assert ("cmnd/dual/Backlog", "PulseTime2 700; Power2 ON") in fake.published
+    assert plug.relay_is_on and "stat/dual/POWER2" in fake.subscribed
+    values = plug.sample()
+    assert values["power_w"] == 1490.0 and values["energy_wh"] == pytest.approx(8250.0)
+    plug.set_relay(False)
+    assert fake.published[-2] == ("cmnd/dual/Power2", "OFF") or ("cmnd/dual/Power2", "OFF") in fake.published
+    assert not plug.relay_is_on
+
+
+def test_a_whole_device_meter_cannot_prove_one_channel(tmp_path):
+    fake, plug = _dual(tmp_path, lists=False)
+    with pytest.raises(DeviceOffline, match="one number for the whole device"):
+        plug.sample()
+
+
+def test_a_combined_total_asks_for_setoption129(tmp_path):
+    fake, plug = _dual(tmp_path, per_channel_total=False)
+    with pytest.raises(DeviceOffline, match="SetOption129"):
+        plug.sample()
+
+
+@pytest.mark.parametrize("channel", [0, 9, "2"])
+def test_a_tasmota_channel_is_a_relay_number(tmp_path, channel):
+    link = MqttLink("mqtt://b:1883", client_factory=FakeMqtt)
+    with pytest.raises(ValueError, match="1-8"):
+        TasmotaPlug("p", SimClock(), link=link, topic="t", channel=channel, key_dir=str(tmp_path))
+
+
+# ── Shelly Gen2+ over MQTT RPC ────────────────────────────────────────────────
+
+
+class FakeShelly(FakeMqtt):
+    """Answers Shelly RPC on <src>/rpc like a Plus 1PM with a 1.2 kW boiler."""
+
+    def __init__(self, prefix="shellyplus1pm-a8032ab1c2d3", metering=True):
+        super().__init__()
+        self.prefix = prefix
+        self.metering = metering
+        self.output = False
+        self.fail = None
+
+    def publish(self, topic, payload, qos=0):
+        self.published.append((topic, payload))
+        if topic != f"{self.prefix}/rpc":
+            return
+        req = json.loads(payload)
+        reply = {"id": req["id"], "src": self.prefix, "dst": req["src"]}
+        if self.fail:
+            reply["error"] = {"code": -103, "message": self.fail}
+        elif req["method"] == "Switch.Set":
+            was = self.output
+            self.output = bool(req["params"]["on"])
+            reply["result"] = {"was_on": was}
+            self._deliver(f"{self.prefix}/events/rpc", json.dumps({
+                "method": "NotifyStatus", "params": {"switch:0": {"id": 0, "output": self.output}}}))
+        elif req["method"] == "Switch.GetStatus":
+            result = {"id": req["params"]["id"], "source": "MQTT", "output": self.output,
+                      "temperature": {"tC": 41.2}}
+            if self.metering:
+                power = 1204.5 if self.output else 0.0
+                result.update({"apower": power, "voltage": 229.8, "current": round(power / 229.8, 3),
+                               "aenergy": {"total": 31415.9, "by_minute": [0, 0, 0]}})
+            reply["result"] = result
+        self._deliver(f"{req['src']}/rpc", json.dumps(reply))
+
+
+def _shelly(tmp_path, **kw):
+    fake = FakeShelly(**kw)
+    link = MqttLink("mqtt://broker.local:1883", client_factory=lambda: fake)
+    link.start()
+    plug = ShellyPlug("boiler-2", SimClock(start_epoch=T0), link=link, prefix=fake.prefix,
+                      key_dir=str(tmp_path))
+    return fake, plug
+
+
+def test_shelly_on_carries_its_own_off_timer(tmp_path):
+    fake, plug = _shelly(tmp_path)
+    plug.set_relay(True, 599.2)
+    topic, payload = fake.published[-1]
+    req = json.loads(payload)
+    assert topic == "shellyplus1pm-a8032ab1c2d3/rpc" and req["src"] == "gaia-boiler-2"
+    assert req["method"] == "Switch.Set" and req["params"] == {"id": 0, "on": True, "toggle_after": 600}
+    assert plug.relay_is_on
+    plug.set_relay(False)
+    assert json.loads(fake.published[-1][1])["params"] == {"id": 0, "on": False}
+    assert not plug.relay_is_on
+    with pytest.raises(ValueError, match="positive duration"):
+        plug.set_relay(True, 0)
+
+
+def test_shelly_is_read_on_demand(tmp_path):
+    fake, plug = _shelly(tmp_path)
+    plug.set_relay(True, 60)
+    values = plug.sample()
+    assert values == {"power_w": 1204.5, "energy_wh": 31415.9, "relay_on": 1.0,
+                      "voltage_v": 229.8, "current_a": pytest.approx(5.242)}
+    assert "gaia-boiler-2/rpc" in fake.subscribed
+
+
+def test_a_shelly_without_a_meter_cannot_prove_an_effect(tmp_path):
+    fake, plug = _shelly(tmp_path, metering=False)
+    with pytest.raises(DeviceOffline, match="not a metering PM model"):
+        plug.sample()
+
+
+def test_a_shelly_error_is_no_report(tmp_path):
+    fake, plug = _shelly(tmp_path)
+    fake.fail = "No handler for Switch.GetStatus"
+    with pytest.raises(DeviceOffline, match="answered an error"):
+        plug.sample()
+
+
+def test_a_silent_shelly_is_offline(tmp_path):
+    fake, plug = _shelly(tmp_path)
+    fake.publish = lambda topic, payload, qos=0: None
+    plug.STATUS_WAIT_S = 0.05
+    with pytest.raises(DeviceOffline, match="no fresh energy report"):
+        plug.sample()
+
+
+def test_shelly_end_to_end_through_the_controller(tmp_path):
+    fake, plug = _shelly(tmp_path)
+    fleet = Fleet()
+    fleet.add(plug)
+    ctl = ActuationController(fleet, plug.clock, [_spec(actuator_id="boiler-2", kind="shelly-mqtt",
+                                                        topic=fake.prefix, load_w=None)])
+    out = ctl.actuate("boiler-2", "on", 120)
+    assert out["effect"]["verified"] and out["after"]["reading"]["values"]["power_w"] == 1204.5
+    assert out["simulated"] is False and fake.output is True
+
+
+@pytest.mark.parametrize("prefix", ["", "a/#", "+/rpc", "two words", "a//b", "/lead"])
+def test_a_shelly_prefix_is_never_a_wildcard(tmp_path, prefix):
+    link = MqttLink("mqtt://b:1883", client_factory=FakeMqtt)
+    with pytest.raises(ValueError, match="prefix"):
+        ShellyPlug("p", SimClock(), link=link, prefix=prefix, key_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize("raw, match", [
+    ({"id": "s", "kind": "shelly-mqtt", "expect_on_w": 100}, "needs its topic"),
+    ({"id": "s", "kind": "shelly-mqtt", "topic": "shelly-x", "channel": 16, "expect_on_w": 100}, "0-15"),
+    ({"id": "t", "kind": "tasmota-mqtt", "topic": "t", "channel": 0, "expect_on_w": 100}, "1-8"),
+    ({"id": "d", "kind": "sim-plug", "load_w": 2000, "channel": 1, "expect_on_w": 100}, "channel is for"),
+    ({"id": "z", "kind": "zigbee", "expect_on_w": 100}, "kind must be one of"),
+])
+def test_channel_and_kind_are_checked_in_the_operator_file(tmp_path, raw, match):
+    import yaml
+    raw = {**raw, "owner": "0x0000000000000000000000000000000000000001"}
+    if raw.get("kind") == "sim-plug":
+        raw.pop("owner")
+    path = tmp_path / "actuators.yaml"
+    path.write_text(yaml.safe_dump({"actuators": [raw]}))
+    with pytest.raises(ValueError, match=match):
+        load_specs(path)
+
+
+def test_a_shelly_channel_is_read_from_the_file(tmp_path):
+    import yaml
+    path = tmp_path / "actuators.yaml"
+    path.write_text(yaml.safe_dump({"actuators": [{
+        "id": "pro4-ch3", "kind": "shelly-mqtt", "topic": "shellypro4pm-x/garage", "channel": 3,
+        "expect_on_w": 300, "owner": "0x0000000000000000000000000000000000000001"}]}))
+    spec = load_specs(path)[0]
+    assert spec.kind == "shelly-mqtt" and spec.channel == 3 and spec.topic == "shellypro4pm-x/garage"
+    assert "topic" not in spec.public() and spec.public()["channel"] == 3
 
 
 def test_a_broker_url_must_be_mqtt():

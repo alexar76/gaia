@@ -33,11 +33,13 @@ flowchart LR
 
 ## What can be controlled
 
-GAIA switches one kind of device: a **metering smart plug**. What it controls in practice is
+GAIA switches one kind of device: a **metering switch** — a smart plug or relay that measures the power of what it switches. What it controls in practice is
 whatever is plugged into that plug, and there are exactly two commands — `on` for a bounded
-number of seconds, and `off`. No dimming, no temperature setpoints, no schedules: a schedule is
-simply the buyer calling at the moment it chooses, for example at the start of the window
-`gaia.power.window@v1` found.
+number of seconds, and `off`. No dimming, no temperature setpoints (their effect takes longer
+than a verdict can wait; see [below](#which-plugs-gaia-drives)), no schedules: a schedule is
+simply the caller acting at the moment it chooses, for example at the start of the window
+`gaia.power.window@v1` found — [the owner's agent](#an-owners-agent-switch-at-the-right-moment)
+does exactly that.
 
 Who may send those commands: the plug's owner and the owner's delegates for a real plug, anyone
 for the simulated demo plug; and an `on` belongs to whoever sent it until it ends. See
@@ -70,8 +72,8 @@ flowchart TD
     W -- no --> N2["Not supported: three-phase, hard-wired, above 16 A"]
     W -- yes --> D{"Steady draw within seconds of power-on?"}
     D -- no --> N3["Poor fit: thermostat, standby or soft start make most commands fail, free of charge"]
-    D -- yes --> P{"Behind a Tasmota plug with an energy chip that meters only this socket?"}
-    P -- no --> N4["Use such a plug: Shelly, Zigbee, Matter and cloud plugs are not supported yet"]
+    D -- yes --> P{"Behind a metering switch that measures only this load?"}
+    P -- no --> N4["Use one: Tasmota or Shelly PM on MQTT, or a Home Assistant switch with its own power sensor"]
     P -- yes --> OK["Fits: list it in your actuator file"]
 ```
 
@@ -79,28 +81,129 @@ flowchart TD
 
 | `kind` in the actuator file | What it is |
 |---|---|
-| `tasmota-mqtt` | A real plug running [Tasmota](https://tasmota.github.io/) firmware, reached through the operator's own MQTT broker |
+| `tasmota-mqtt` | A real plug or relay running [Tasmota](https://tasmota.github.io/) firmware, reached through the operator's own MQTT broker; `channel` picks one relay of a multi-relay device |
+| `shelly-mqtt` | A real Shelly **Gen2 or later "PM"** switch or plug (Plus 1PM, Plus Plug S, Pro 4PM, Gen3/Gen4 PM models …) over Shelly's RPC on the same broker; `channel` is the switch id |
+| `homeassistant` | A `switch.*` entity in the owner's Home Assistant, metered by the `sensor.*` that measures exactly its load, with the owner's pulse script as the hard stop (below) |
+| `ocpp16` | An EV charger speaking **OCPP 1.6J** that connects to GAIA as its central system (`wss://<gaia>/ocpp/<charge point id>`); `channel` is the connector |
 | `sim-plug` | A plug and an appliance in software (`load_w` from 1 to 3680 W). The public demo `plug-sim-01` on iot.modelmarket.dev is one; every answer from it carries `"simulated": true` |
 
-A Tasmota plug qualifies when:
+A device qualifies when:
 
-1. **It has an energy-monitoring chip.** Tasmota's main page shows Voltage, Current and Power,
-   and `Status 8` answers with an `ENERGY` block. A plug without one cannot prove anything,
-   so every command to it would be refused.
-2. **Its meter sees only the switched socket.** GAIA switches `Power1`. A power strip that
-   meters several outlets together does not qualify — another outlet would "prove" the command.
-3. **It is on the operator's MQTT broker** (`mqtt://` or `mqtts://`) with its own `%topic%`.
-   GAIA speaks to it only there, and a caller names an actuator id, never a topic or a broker.
-4. **It is rated for the load.** Long loads near 16 A heat household sockets; follow the plug's
-   rating and, for EV charging, the cable's.
+1. **It meters power.** Tasmota's main page shows Voltage, Current and Power, and `Status 8`
+   answers with an `ENERGY` block; a Shelly answers `Switch.GetStatus` with `apower` (the "PM"
+   models; a Plus 1 without PM does not). A switch without a meter cannot prove anything, so
+   every command to it is refused, free of charge.
+2. **Its meter sees only the switched load.** A power strip or a whole-house meter does not
+   qualify — another appliance would "prove" the command. On a multi-relay device the meter
+   must be per channel: a Tasmota two-relay device reports `Power` and `Current` as lists and,
+   with `SetOption129 1`, `Total` too; GAIA reads the channel's own entry and refuses a single
+   whole-device number for channel 2 and up. Shelly Pro 2PM/4PM meter every switch already.
+3. **It is on the operator's MQTT broker** (`mqtt://` or `mqtts://`) — Tasmota with its own
+   `%topic%`, Shelly with MQTT and "RPC over MQTT" enabled and its topic prefix (by default
+   its device id, e.g. `shellyplus1pm-a8032ab1c2d3`). GAIA speaks to it only there, and a
+   caller names an actuator id, never a topic or a broker.
+4. **It is rated for the load.** Long loads near 16 A heat household sockets; follow the
+   device's rating and, for EV charging, the cable's.
 
-Every Tasmota plug has `PulseTime`, the plug's own off-timer: GAIA sends it with the `on`, so
-the plug switches itself off after the paid duration even when GAIA, the broker or the network
-is gone. That timer holds at most 64 800 s, so one `on` lasts at most 18 hours.
+**The hard stop.** Every `on` carries the device's own off-timer, so it switches itself off
+after the paid duration even when GAIA, the broker or the network is gone: Tasmota's
+`PulseTime<n>` (at most 64 800 s, so one `on` lasts at most 18 hours) and Shelly's
+`Switch.Set … toggle_after`. Gen1 Shelly devices (`shellies/…` topics) speak another protocol
+and are not supported.
 
-Not supported yet: Shelly, Zigbee, Matter, Home Assistant and cloud-only plugs, plugs with
-several relays per meter, dimmers, thermostats and valves. Each needs its own driver and its
-own way to prove the effect.
+**Home Assistant.** For devices GAIA has no driver for — Zigbee or Z-Wave relays, Matter,
+vendor clouds — the owner's Home Assistant can stand in. The operator names a `switch`, the
+`power_sensor` that meters exactly that switch's load (W or kW; a reading older than five
+minutes is no evidence), optionally an `energy_sensor` (Wh or kWh), and a `pulse_script`. A
+Home Assistant switch has no off-timer of its own, so `on` runs the owner's script, one per
+actuator, which turns the switch on, waits and turns it off inside Home Assistant:
+
+```yaml
+# Home Assistant scripts.yaml — one per actuator; mode: restart so a new "on" replaces the old wait
+gaia_pulse_boiler:
+  alias: "GAIA pulse: boiler"
+  mode: restart
+  fields:
+    seconds: {description: "how long to stay on"}
+  sequence:
+    - action: switch.turn_on
+      target: {entity_id: switch.boiler}
+    - delay: {seconds: "{{ seconds | int }}"}
+    - action: switch.turn_off
+      target: {entity_id: switch.boiler}
+```
+
+`off` stops that script and turns the switch off. GAIA calls only `/api/states/<entity>`,
+`script.turn_on`, `script.turn_off` and `switch.turn_off` for the entities in the file, with a
+long-lived token from `GAIA_HA_TOKEN`. The limit, plainly: a Home Assistant restart during the
+wait drops the delay, and the switch then stays on until GAIA's own backstop timer or the owner
+turns it off. Where the device speaks MQTT itself, prefer `tasmota-mqtt` or `shelly-mqtt`.
+
+**EV chargers (OCPP 1.6J).** A wallbox dials out to one central system and keeps a WebSocket open;
+GAIA can be that central system for the chargers in the operator's file. Set in the charger's
+own settings: central system URL `wss://<gaia>/ocpp/<charge point id>`, the charge point id, and
+a long random password (HTTP Basic, OCPP Security Profile 1 — always over wss). Only the
+password's SHA-256 goes in the file:
+
+```bash
+python3 -c 'import secrets; print(secrets.token_urlsafe(24))'        # the charger's password
+printf %s '<that password>' | sha256sum                              # password_sha256 for the file
+```
+
+```yaml
+  - id: wallbox-garage
+    kind: ocpp16
+    topic: WB-GARAGE-01            # the charge point id, as set in the charger
+    channel: 1                     # connector; 1 if it has one
+    password_sha256: "<64 hex>"
+    max_current_a: 16              # the current while on (6-63 A)
+    local_tags: ["04A2B3C4D5"]     # the owner's own RFID cards, so charging at the box still works
+    expect_on_w: 2000              # below the car's draw at that current
+    off_max_w: 50
+    effect_timeout_s: 60           # a car takes 10-30 s to start drawing
+    max_on_s: 14400
+    access: owner
+    owner: "0x…"
+```
+
+`on` for N seconds is `RemoteStartTransaction` with GAIA's `id_tag` (default `GAIA`) and a
+`TxProfile` charging profile — `max_current_a` from the start, **0 A from second N**. That
+profile is the charger's own hard stop; GAIA's backstop then ends the transaction. A charger
+without Smart Charging takes `device_timer: false`: the start goes without a profile and only
+GAIA's backstop ends it, which is weaker. `off` is `RemoteStopTransaction`. The meter is the
+charger's: after boot GAIA asks every meter report to carry `Power.Active.Import` and
+`Energy.Active.Import.Register` every 10 s, and reads one on demand with `TriggerMessage`. A
+charger that never reports power cannot prove an effect and is refused. The effect needs a car
+that wants charge: a full or absent car shows nothing, and that `on` costs nothing.
+
+Limits, plainly. A charger has **one** central system: pointed at GAIA, it no longer reports to
+its vendor's cloud or app, and GAIA answers everything it asks — it accepts starts only for
+GAIA's tag and the owner's `local_tags`, refuses other cards, and declines vendor `DataTransfer`.
+GAIA speaks OCPP 1.6J only (not 2.0.1) and keeps the charging session in memory: after a GAIA
+restart the charger keeps charging under its profile, and GAIA learns of the session again from
+the charger's next reports. Expose the path through the reverse proxy as a WebSocket:
+
+```nginx
+location /ocpp/ {
+    proxy_pass http://127.0.0.1:9320;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Authorization $http_authorization;
+    proxy_read_timeout 300s;     # the charger's heartbeat is 60 s
+}
+```
+
+Tested on 2026-12-06 against a simulated charge point over a real WebSocket and a real GAIA
+(`artifacts/gaia-ocpp-2026-12-06/e2e_simulator.py`): the owner's signed `on` for 30 minutes became
+a remote start with a 0 A step at 1800 s, GAIA read 3680 W and verified the effect; `off` stopped
+the transaction and was verified at 0 W. No physical charger has been connected yet.
+
+**Not supported, and why.** Thermostats, air conditioners and heat pumps by setpoint: the
+effect of "21 °C" is a temperature that moves over minutes or hours, which the 20-second
+window of a verdict cannot measure; switching such a device's power through a metering plug
+works today. Dimmers, blinds and valves need their own proof of effect. Locks, gates, gas and
+alarms are never in scope (see the table above).
 
 ### What the operator decides per actuator
 
@@ -430,6 +533,28 @@ merged on the hub's side and reaches a hub with its next release; until a hub se
 arriving through that hub are anonymous: the demo works, a paid `on` there is protected from
 everyone else, and an owner commanding a real plug uses the free signature path.
 
+## An owner's agent: switch at the right moment
+
+[`scripts/owner_agent.py`](../scripts/owner_agent.py) is a small agent the owner runs on their own
+machine every few minutes. It reads, decides, and sends a signed owner command
+(`gaia.owner.command@v1`, free) only when a rule says so; GAIA still applies every limit and the
+lease. Rules, from [`config/owner-agent.example.yaml`](../config/owner-agent.example.yaml):
+
+| Rule | Reads | Switches on when |
+|---|---|---|
+| `cheapest_window` | `gaia.power.window@v1` ($0.002 through a hub, credit account key in `AIMARKET_API_KEY`) | the cheapest `hours` of the day-ahead prices have begun, for what is left of them (at most `max_on_s` per command) |
+| `air_quality` | the free `air_quality_now` tool of modelmarket.dev's weather door (GAIA's `gaia.air.read@v1` underneath) | PM2.5 reaches `pm25_on_above`, for `minutes` |
+
+```bash
+python3 scripts/owner_agent.py config/owner-agent.example.yaml          # dry run: what it would do
+GAIA_OWNER_KEY_FILE=~/.gaia/owner.key python3 scripts/owner_agent.py my-agent.yaml --apply
+```
+
+A dry run on 2026-12-06 with the `air_quality` rule for Berlin and a threshold of 15 µg/m³ printed
+`purifier-01: would switch on for 1800 s — PM2.5 17.3 µg/m³ >= 15.0 (dry run)`. A state file keeps
+the agent from resending while its last `on` runs. Not a rule yet: "skip watering when rain is
+due" — GAIA has no precipitation reading, and humidity is not rain.
+
 ## Consumption statistics
 
 Every plug's meter is also a record of how the appliance behind it was used. GAIA keeps that
@@ -564,7 +689,10 @@ between two reads is honest.
 The public demo runs one **simulated** plug (`plug-sim-01`, a 1500 W heater) from
 [`config/actuators.yaml`](../config/actuators.yaml). For real hardware:
 
-1. A Tasmota plug **with an energy chip**, on your MQTT broker, answering `Status 8`.
+1. A metering device: a Tasmota plug or relay **with an energy chip** answering `Status 8`, or a
+   Shelly Gen2+ PM model with RPC over MQTT, on your MQTT broker; or a Home Assistant switch with
+   its own power sensor and pulse script ([above](#which-plugs-gaia-drives)). More examples
+   (a second Tasmota relay, a Shelly Pro 4PM channel, Home Assistant) are in the example file.
 2. Your actuator file, from [`config/actuators.example.yaml`](../config/actuators.example.yaml):
    ```yaml
    actuators:
@@ -591,6 +719,8 @@ The public demo runs one **simulated** plug (`plug-sim-01`, a 1500 W heater) fro
    GAIA_ACTUATORS_FILE=/path/to/actuators.yaml
    GAIA_MQTT_BROKER=mqtts://broker.example:8883
    GAIA_MQTT_USERNAME=gaia            # password from your secret store, never a file in git
+   GAIA_HA_URL=http://homeassistant.local:8123   # kind: homeassistant only
+   GAIA_HA_TOKEN=…                    # a Home Assistant long-lived token, from your secret store
    GAIA_ACTUATION_TOKEN=…             # Bearer token for the kill switch API
    ORACLE_TRUSTED_HUBS=https://<hub>=<its signer_public_key>   # whose payer statements count
    GAIA_CONSUMPTION_PRICE_USD=0.01    # the statistics price; GAIA_CONSUMPTION_SAMPLE_S=60

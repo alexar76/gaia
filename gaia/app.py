@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 import hmac
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from oracle_core import create_app
 from oracle_core.app import client_key
@@ -216,6 +216,9 @@ _READ_CAP_BY_TYPE = {
     # A plug's meter reads like any energy meter; switching it is gaia.actuate@v1 (WoT actions).
     "SmartPlugSim": "gaia.energy.read@v1",
     "TasmotaPlug": "gaia.energy.read@v1",
+    "ShellyPlug": "gaia.energy.read@v1",
+    "HomeAssistantPlug": "gaia.energy.read@v1",
+    "OcppCharger": "gaia.energy.read@v1",
 }
 
 
@@ -421,6 +424,31 @@ def build_app(runtime: GatewayRuntime | None = None,
         async def owner_script() -> FileResponse:
             return FileResponse(owner_dir / "owner.js",
                                 media_type="text/javascript; charset=utf-8", headers=owner_csp)
+
+        # OCPP 1.6J: the operator's EV chargers dial in here (gaia/ocpp.py). Only when the actuators file lists
+        # one; otherwise the path refuses every connection. Expose it as wss:// only (Basic auth, Profile 1).
+        @app.websocket("/ocpp/{cp_id}")
+        async def ocpp_socket(websocket: WebSocket, cp_id: str) -> None:
+            from gaia.ocpp import SUBPROTOCOL
+
+            controller = getattr(runtime, "actuation", None)
+            central = getattr(controller, "ocpp_central", None)
+            offered = list(websocket.scope.get("subprotocols") or [])
+            if (central is None or SUBPROTOCOL not in offered
+                    or not central.authenticate(cp_id, websocket.headers.get("authorization"))):
+                await websocket.close(code=1008)  # before accept: the handshake is refused (HTTP 403)
+                return
+            await websocket.accept(subprotocol=SUBPROTOCOL)
+            session = await central.attach(cp_id, websocket.send_text)
+            try:
+                while True:
+                    reply = await central.on_message(session, await websocket.receive_text())
+                    if reply is not None:
+                        await websocket.send_text(reply)
+            except WebSocketDisconnect:
+                pass
+            finally:
+                central.detach(session)
 
         @app.get("/actuation/v1/status")
         async def actuation_status(request: Request) -> dict[str, Any]:

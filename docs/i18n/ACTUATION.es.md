@@ -71,8 +71,8 @@ flowchart TD
     W -- no --> N2["No compatible: trifásico, conexión fija, más de 16 A"]
     W -- sí --> D{"¿Consumo estable segundos después de encenderlo?"}
     D -- no --> N3["Poco adecuado: termostato, espera o arranque suave hacen fallar la mayoría de las órdenes, sin coste"]
-    D -- sí --> P{"¿Detrás de un enchufe Tasmota con chip de medición que solo mide esta toma?"}
-    P -- no --> N4["Use un enchufe así: Shelly, Zigbee, Matter y los enchufes en la nube aún no son compatibles"]
+    D -- sí --> P{"¿Detrás de un interruptor con medición que solo mide esta carga?"}
+    P -- no --> N4["Use uno: Tasmota o Shelly PM por MQTT, o un interruptor de Home Assistant con su propio sensor de potencia"]
     P -- sí --> OK["Sirve: inclúyalo en su archivo de actuadores"]
 ```
 
@@ -80,30 +80,133 @@ flowchart TD
 
 | `kind` en el archivo de actuadores | Qué es |
 |---|---|
-| `tasmota-mqtt` | Un enchufe real con el firmware [Tasmota](https://tasmota.github.io/), accesible a través del broker MQTT propio del operador |
-| `sim-plug` | Un enchufe y un aparato en software (`load_w` de 1 a 3680 W). La demostración pública `plug-sim-01` en iot.modelmarket.dev es de este tipo; cada respuesta suya lleva `"simulated": true` |
+| `tasmota-mqtt` | Un enchufe o relé real con firmware [Tasmota](https://tasmota.github.io/), a través del broker MQTT propio del operador; `channel` elige un relé de un dispositivo multicanal |
+| `shelly-mqtt` | Un interruptor o enchufe Shelly real **de Gen2 o posterior, modelos «PM»** (Plus 1PM, Plus Plug S, Pro 4PM, modelos PM Gen3/Gen4 …) mediante el RPC de Shelly en el mismo broker; `channel` es el id del interruptor |
+| `homeassistant` | Una entidad `switch.*` del Home Assistant del propietario, medida por el `sensor.*` que mide exactamente su carga, con el script de pulso del propietario como parada firme (abajo) |
+| `ocpp16` | Un cargador de vehículo eléctrico con **OCPP 1.6J** que se conecta a GAIA como su sistema central (`wss://<gaia>/ocpp/<id del punto de carga>`); `channel` es el conector |
+| `sim-plug` | Un enchufe y un aparato en software (`load_w` de 1 a 3680 W). La demostración pública `plug-sim-01` en iot.modelmarket.dev es uno; cada respuesta suya lleva `"simulated": true` |
 
-Un enchufe Tasmota sirve cuando:
+Un dispositivo sirve cuando:
 
-1. **Tiene un chip de medición de energía.** La página principal de Tasmota muestra Voltage,
-   Current y Power, y `Status 8` responde con un bloque `ENERGY`. Un enchufe sin él no puede
-   probar nada, así que toda orden se rechazaría.
-2. **Su medidor solo ve la toma conmutada.** GAIA conmuta `Power1`. Una regleta que mide varias
-   tomas juntas no sirve: otra toma «probaría» la orden.
-3. **Está en el broker MQTT del operador** (`mqtt://` o `mqtts://`) con su propio `%topic%`.
-   GAIA solo le habla allí, y quien llama nombra un id de actuador, nunca un topic ni un broker.
-4. **Está dimensionado para la carga.** Las cargas largas cerca de 16 A calientan los enchufes
-   domésticos; respete la capacidad del enchufe y, para cargar un coche eléctrico, la del cable.
+1. **Mide la potencia.** La página principal de Tasmota muestra Voltage, Current y Power, y
+   `Status 8` responde con un bloque `ENERGY`; un Shelly responde a `Switch.GetStatus` con `apower`
+   (los modelos «PM»; un Plus 1 sin PM no). Un interruptor sin medición no puede probar nada, así que
+   cada orden se rechaza sin coste.
+2. **Su medidor ve solo la carga conmutada.** Una regleta o un contador de toda la casa no sirven:
+   otro aparato «probaría» la orden. En un dispositivo multicanal la medición debe ser por canal: un
+   Tasmota de dos relés informa `Power` y `Current` como listas y, con `SetOption129 1`, también
+   `Total`; GAIA lee la entrada de su canal y rechaza un único número de todo el dispositivo a partir
+   del canal 2. Los Shelly Pro 2PM/4PM ya miden cada interruptor.
+3. **Está en el broker MQTT del operador** (`mqtt://` o `mqtts://`): Tasmota con su propio
+   `%topic%`, Shelly con MQTT y «RPC over MQTT» activados y su prefijo de topic (por defecto el id del
+   dispositivo, p. ej. `shellyplus1pm-a8032ab1c2d3`). GAIA solo le habla allí, y quien llama nombra
+   un id de actuador, nunca un topic ni un broker.
+4. **Soporta la carga.** Las cargas largas cerca de 16 A calientan los enchufes domésticos; respete la
+   especificación del dispositivo y, para cargar un vehículo eléctrico, la del cable.
 
-Todo enchufe Tasmota tiene `PulseTime`, su propio temporizador de apagado. GAIA lo envía con el
-`on`, de modo que el enchufe se apaga solo al terminar el tiempo pagado aunque GAIA, el broker o
-la red hayan desaparecido. Ese temporizador admite como mucho 64 800 s, así que un `on` dura como
-máximo 18 horas.
+**La parada firme.** Cada `on` lleva el temporizador de apagado del propio dispositivo, así que se
+apaga solo tras la duración pagada aunque GAIA, el broker o la red desaparezcan: `PulseTime<n>` de
+Tasmota (como máximo 64 800 s, así que un `on` dura como mucho 18 horas) y `Switch.Set … toggle_after`
+de Shelly. Los Shelly de primera generación (topics `shellies/…`) hablan otro protocolo y no son
+compatibles.
 
-Aún no son compatibles: Shelly, Zigbee, Matter, Home Assistant y los enchufes que solo funcionan
-en la nube, los enchufes con varios relés por medidor, los reguladores de intensidad, los
-termostatos y las válvulas. Cada uno necesita su propio controlador y su propia forma de probar
-el efecto.
+**Home Assistant.** Para dispositivos sin controlador en GAIA —relés Zigbee o Z-Wave, Matter, nubes
+de fabricantes— puede servir el Home Assistant del propietario. El operador indica un `switch`, el
+`power_sensor` que mide exactamente la carga de ese interruptor (W o kW; una lectura de más de cinco
+minutos no es prueba), opcionalmente un `energy_sensor` (Wh o kWh) y un `pulse_script`. Un interruptor
+de Home Assistant no tiene temporizador propio, así que `on` ejecuta el script del propietario, uno por
+actuador, que enciende, espera y apaga dentro de Home Assistant:
+
+```yaml
+# Home Assistant scripts.yaml — uno por actuador; mode: restart para que un nuevo «on» sustituya la espera anterior
+gaia_pulse_boiler:
+  alias: "GAIA pulse: boiler"
+  mode: restart
+  fields:
+    seconds: {description: "cuánto tiempo permanecer encendido"}
+  sequence:
+    - action: switch.turn_on
+      target: {entity_id: switch.boiler}
+    - delay: {seconds: "{{ seconds | int }}"}
+    - action: switch.turn_off
+      target: {entity_id: switch.boiler}
+```
+
+`off` detiene ese script y apaga el interruptor. GAIA solo llama a `/api/states/<entity>`,
+`script.turn_on`, `script.turn_off` y `switch.turn_off` para las entidades del archivo, con un token de
+larga duración de `GAIA_HA_TOKEN`. El límite, sin rodeos: un reinicio de Home Assistant durante la
+espera anula el retardo, y el interruptor queda encendido hasta que lo apague el temporizador de
+respaldo de GAIA o el propietario. Donde el dispositivo hable MQTT por sí mismo, prefiera
+`tasmota-mqtt` o `shelly-mqtt`.
+
+**Cargadores de vehículos eléctricos (OCPP 1.6J).** Un cargador se conecta a un único sistema
+central y mantiene un WebSocket abierto; GAIA puede ser ese sistema para los cargadores del
+archivo del operador. En la configuración del propio cargador: la URL del sistema central
+`wss://<gaia>/ocpp/<id del punto de carga>`, el id del punto de carga y una contraseña larga y
+aleatoria (HTTP Basic, OCPP Security Profile 1 — siempre sobre wss). Solo el SHA-256 de la
+contraseña va en el archivo:
+
+```bash
+python3 -c 'import secrets; print(secrets.token_urlsafe(24))'        # la contraseña del cargador
+printf %s '<esa contraseña>' | sha256sum                                        # password_sha256 para el archivo
+```
+
+```yaml
+  - id: wallbox-garage
+    kind: ocpp16
+    topic: WB-GARAGE-01            # el id del punto de carga, como está en el cargador
+    channel: 1                     # conector; 1 si solo tiene uno
+    password_sha256: "<64 hex>"
+    max_current_a: 16              # la corriente mientras está encendido (6-63 A)
+    local_tags: ["04A2B3C4D5"]     # las tarjetas RFID del propietario, para que cargar en el punto siga funcionando
+    expect_on_w: 2000              # por debajo del consumo del coche a esa corriente
+    off_max_w: 50
+    effect_timeout_s: 60           # un coche tarda 10-30 s en empezar a consumir
+    max_on_s: 14400
+    access: owner
+    owner: "0x…"
+```
+
+`on` durante N segundos es `RemoteStartTransaction` con el `id_tag` de GAIA (por defecto `GAIA`) y
+un perfil de carga `TxProfile`: `max_current_a` desde el inicio y **0 A desde el segundo N**. Ese
+perfil es la parada firme del propio cargador; después, el temporizador de respaldo de GAIA cierra
+la transacción. Un cargador sin Smart Charging lleva `device_timer: false`: el inicio va sin perfil
+y solo el respaldo de GAIA lo termina, lo cual es más débil. `off` es `RemoteStopTransaction`. El
+medidor es el del cargador: tras el arranque GAIA pide que cada informe lleve `Power.Active.Import`
+y `Energy.Active.Import.Register` cada 10 s, y lee uno a demanda con `TriggerMessage`. Un cargador
+que nunca informa la potencia no puede probar un efecto y se rechaza. El efecto necesita un coche
+que quiera cargar: un coche lleno o ausente no muestra nada, y ese `on` no cuesta nada.
+
+Los límites, sin rodeos. Un cargador tiene **un** sistema central: apuntado a GAIA, deja de
+informar a la nube y la app del fabricante, y GAIA responde a todo lo que pregunta — acepta inicios
+solo para la etiqueta de GAIA y las `local_tags` del propietario, rechaza otras tarjetas y declina
+el `DataTransfer` del fabricante. GAIA habla solo OCPP 1.6J (no 2.0.1) y guarda la sesión de carga
+en memoria: tras un reinicio de GAIA el cargador sigue cargando según su perfil, y GAIA vuelve a
+conocer la sesión por los siguientes informes del cargador. Exponga la ruta a través del proxy
+inverso como WebSocket:
+
+```nginx
+location /ocpp/ {
+    proxy_pass http://127.0.0.1:9320;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Authorization $http_authorization;
+    proxy_read_timeout 300s;     # el heartbeat del cargador es de 60 s
+}
+```
+
+Probado el 2026-12-06 con un punto de carga simulado por un WebSocket real y un GAIA real
+(`artifacts/gaia-ocpp-2026-12-06/e2e_simulator.py`): el `on` firmado por el propietario para 30
+minutos se convirtió en un inicio remoto con un paso a 0 A a los 1800 s, GAIA leyó 3680 W y
+verificó el efecto; `off` detuvo la transacción y se verificó a 0 W. Aún no se ha conectado ningún
+cargador físico.
+
+**Qué no se admite y por qué.** Termostatos, aires acondicionados y bombas de calor por consigna: el
+efecto de «21 °C» es una temperatura que cambia en minutos u horas, y la ventana de 20 segundos de un
+veredicto no puede medirla; conmutar la alimentación de un aparato así con un enchufe con medición ya
+funciona. Reguladores, persianas y válvulas necesitan su propia prueba de efecto. Cerraduras,
+portones, gas y alarmas nunca entran (vea la tabla de arriba).
 
 ### Qué decide el operador para cada actuador
 
@@ -443,6 +546,28 @@ está integrada en el lado del hub y llega a cada hub con su próxima versión; 
 envíe, los compradores que llegan por él son anónimos: la demostración funciona, un `on` pagado
 allí está protegido de todos los demás, y el propietario de un enchufe real usa la firma gratuita.
 
+## Un agente del propietario: conmutar en el momento justo
+
+[`scripts/owner_agent.py`](../../scripts/owner_agent.py) es un agente pequeño que el propietario ejecuta
+en su propia máquina cada pocos minutos. Lee, decide y envía una orden firmada del propietario
+(`gaia.owner.command@v1`, gratuita) solo cuando una regla lo indica; GAIA sigue aplicando todos los
+límites y el arrendamiento. Reglas, de [`config/owner-agent.example.yaml`](../../config/owner-agent.example.yaml):
+
+| Regla | Qué lee | Enciende cuando |
+|---|---|---|
+| `cheapest_window` | `gaia.power.window@v1` ($0.002 a través de un hub, clave de cuenta de crédito en `AIMARKET_API_KEY`) | han empezado las `hours` horas más baratas de los precios del día siguiente, por lo que queda de ellas (como máximo `max_on_s` por orden) |
+| `air_quality` | la herramienta gratuita `air_quality_now` de la «puerta» meteorológica de modelmarket.dev (debajo, `gaia.air.read@v1` de GAIA) | el PM2.5 llega a `pm25_on_above`, durante `minutes` minutos |
+
+```bash
+python3 scripts/owner_agent.py config/owner-agent.example.yaml          # ejecución de prueba: qué haría
+GAIA_OWNER_KEY_FILE=~/.gaia/owner.key python3 scripts/owner_agent.py my-agent.yaml --apply
+```
+
+Una ejecución de prueba el 2026-12-06 con la regla `air_quality` para Berlín y un umbral de 15 µg/m³
+imprimió `purifier-01: would switch on for 1800 s — PM2.5 17.3 µg/m³ >= 15.0 (dry run)`. Un archivo de
+estado evita que el agente reenvíe mientras dura su último `on`. Aún no hay regla «no regar si se
+espera lluvia»: GAIA no tiene lectura de precipitación, y la humedad no es lluvia.
+
 ## Estadísticas de consumo
 
 El medidor de cada enchufe es también un registro de cómo se usó el aparato que hay detrás. GAIA
@@ -580,7 +705,10 @@ conmutado entre dos lecturas es honesto.
 La demostración pública funciona con un enchufe **simulado** (`plug-sim-01`, un calefactor de
 1500 W) desde [`config/actuators.yaml`](../../config/actuators.yaml). Para hardware real:
 
-1. Un enchufe Tasmota **con chip de energía**, en su broker MQTT, que responda a `Status 8`.
+1. Un dispositivo con medición: un enchufe o relé Tasmota **con chip de energía** que responda a
+   `Status 8`, o un modelo Shelly Gen2+ PM con RPC sobre MQTT, en su broker MQTT; o un interruptor de
+   Home Assistant con su propio sensor de potencia y script de pulso (arriba). Más ejemplos (un segundo
+   relé Tasmota, un canal de Shelly Pro 4PM, Home Assistant) están en el archivo de ejemplo.
 2. Su archivo de actuadores, a partir de [`config/actuators.example.yaml`](../../config/actuators.example.yaml):
    ```yaml
    actuators:
@@ -607,6 +735,8 @@ La demostración pública funciona con un enchufe **simulado** (`plug-sim-01`, u
    GAIA_ACTUATORS_FILE=/path/to/actuators.yaml
    GAIA_MQTT_BROKER=mqtts://broker.example:8883
    GAIA_MQTT_USERNAME=gaia            # la contraseña, de su almacén de secretos, nunca en un archivo de git
+   GAIA_HA_URL=http://homeassistant.local:8123   # solo para kind: homeassistant
+   GAIA_HA_TOKEN=…                    # un token de larga duración de Home Assistant, de su almacén de secretos
    GAIA_ACTUATION_TOKEN=…             # token Bearer para la API del interruptor de emergencia
    ORACLE_TRUSTED_HUBS=https://<hub>=<su signer_public_key>   # qué declaraciones de pagador cuentan
    GAIA_CONSUMPTION_PRICE_USD=0.01    # precio de las estadísticas; GAIA_CONSUMPTION_SAMPLE_S=60

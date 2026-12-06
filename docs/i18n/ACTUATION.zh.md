@@ -63,8 +63,8 @@ flowchart TD
     W -- 否 --> N2["不支持：三相、固定接线、超过 16 A"]
     W -- 是 --> D{"通电后几秒内稳定耗电？"}
     D -- 否 --> N3["不太适合：温控、待机或软启动会让大多数指令失败，不收费"]
-    D -- 是 --> P{"接在带计量芯片、只计量这个插口的 Tasmota 插座后面？"}
-    P -- 否 --> N4["请使用这样的插座：Shelly、Zigbee、Matter 和云端插座暂不支持"]
+    D -- 是 --> P{"接在只计量这一负载的带计量开关后面？"}
+    P -- 否 --> N4["请使用：MQTT 上的 Tasmota 或 Shelly PM，或带独立功率传感器的 Home Assistant 开关"]
     P -- 是 --> OK["适合：把它写进你的执行器文件"]
 ```
 
@@ -72,26 +72,115 @@ flowchart TD
 
 | 执行器文件中的 `kind` | 是什么 |
 |---|---|
-| `tasmota-mqtt` | 运行 [Tasmota](https://tasmota.github.io/) 固件的真实插座，通过运营方自己的 MQTT broker 访问 |
-| `sim-plug` | 软件中的插座和电器（`load_w` 为 1 到 3680 W）。iot.modelmarket.dev 上的公开演示 `plug-sim-01` 就是这种；它的每个回答都带有 `"simulated": true` |
+| `tasmota-mqtt` | 运行 [Tasmota](https://tasmota.github.io/) 固件的真实插座或继电器，通过运营方自己的 MQTT broker 连接；`channel` 选择多路设备中的一路继电器 |
+| `shelly-mqtt` | 真实的 Shelly **Gen2 及以后、型号带「PM」**的开关或插座（Plus 1PM、Plus Plug S、Pro 4PM、Gen3/Gen4 PM 型号……），通过同一 broker 上的 Shelly RPC；`channel` 是开关编号 |
+| `homeassistant` | 所有者 Home Assistant 中的 `switch.*` 实体，由恰好计量其负载的 `sensor.*` 计量，以所有者的脉冲脚本作为硬停止（见下文） |
+| `ocpp16` | 使用 **OCPP 1.6J** 的电动车充电桩，把 GAIA 当作它的中央系统连接（`wss://<gaia>/ocpp/<充电点 id>`）；`channel` 是枪号 |
+| `sim-plug` | 软件中的插座和电器（`load_w` 1 到 3680 W）。iot.modelmarket.dev 上的公开演示 `plug-sim-01` 就是这种；它的每个回答都带有 `"simulated": true` |
 
-满足以下条件的 Tasmota 插座才合格：
+设备满足以下条件才适用：
 
-1. **有电能计量芯片。** Tasmota 主页显示 Voltage、Current 和 Power，`Status 8` 返回 `ENERGY`
-   数据块。没有计量芯片的插座什么都证明不了，发给它的每条指令都会被拒绝。
-2. **它的电表只看被切换的那个插口。** GAIA 切换 `Power1`。把几个插口一起计量的排插不合格：
-   别的插口会「证明」这条指令。
-3. **接入运营方的 MQTT broker**（`mqtt://` 或 `mqtts://`），并有自己的 `%topic%`。GAIA 只在那里
-   与它通信，调用方只能指定执行器 ID，绝不能指定 topic 或 broker。
-4. **额定值足以承受负载。** 接近 16 A 的长时间负载会让家用插座发热；请遵守插座的额定值，给电动车
-   充电时还要遵守线缆的额定值。
+1. **它能计量功率。** Tasmota 主页显示 Voltage、Current 和 Power，`Status 8` 返回 `ENERGY` 块；
+   Shelly 对 `Switch.GetStatus` 返回 `apower`（「PM」型号；没有 PM 的 Plus 1 不行）。不能计量的开关
+   无法证明任何事，因此发给它的每条指令都会被拒绝，不收费。
+2. **它的计量只看到被切换的负载。** 插线板或全屋电表不适用——另一台电器会「证明」这条指令。
+   多路设备的计量必须按通道：双路 Tasmota 以列表报告 `Power` 和 `Current`，设置 `SetOption129 1`
+   后 `Total` 也是列表；GAIA 读取本通道的那一项，对第 2 路及以后拒绝整机的单个数字。
+   Shelly Pro 2PM/4PM 本身就逐路计量。
+3. **它在运营方的 MQTT broker 上**（`mqtt://` 或 `mqtts://`）——Tasmota 有自己的 `%topic%`，
+   Shelly 开启 MQTT 和「RPC over MQTT」并有自己的主题前缀（默认是设备 id，例如
+   `shellyplus1pm-a8032ab1c2d3`）。GAIA 只在那里与它通信，调用方只能给出执行器 id，不能给出主题或 broker。
+4. **它的额定值能承受负载。** 接近 16 A 的长时间负载会使家用插座发热；请遵守设备的额定值，
+   电动车充电还要遵守线缆的额定值。
 
-每个 Tasmota 插座都有 `PulseTime`，即插座自己的关断定时器。GAIA 随 `on` 一起发送它，所以即使
-GAIA、broker 或网络失联，插座也会在付费时长结束后自行关断。该定时器最多 64 800 秒，因此一次
-`on` 最长 18 小时。
+**硬停止。** 每个 `on` 都带着设备自身的关断定时器，因此即使 GAIA、broker 或网络不在了，它也会在
+已付费时长后自行关断：Tasmota 的 `PulseTime<n>`（最多 64 800 秒，所以一次 `on` 最长 18 小时）和
+Shelly 的 `Switch.Set … toggle_after`。第一代 Shelly（`shellies/…` 主题）使用另一种协议，不受支持。
 
-暂不支持：Shelly、Zigbee、Matter、Home Assistant 和纯云端插座、一个电表对应多个继电器的插座、
-调光器、温控器和阀门。每一种都需要自己的驱动，以及自己证明效果的方法。
+**Home Assistant。** 对于 GAIA 没有驱动的设备——Zigbee 或 Z-Wave 继电器、Matter、厂商云——可以借助
+所有者的 Home Assistant。运营方给出一个 `switch`、恰好计量该开关负载的 `power_sensor`（W 或 kW；
+超过五分钟的读数不算证据）、可选的 `energy_sensor`（Wh 或 kWh）以及一个 `pulse_script`。Home
+Assistant 的开关没有自己的定时器，因此 `on` 会运行所有者的脚本（每个执行器一个），在 Home
+Assistant 内开启、等待、关闭：
+
+```yaml
+# Home Assistant scripts.yaml — 每个执行器一个；mode: restart，新的 on 会取代之前的等待
+gaia_pulse_boiler:
+  alias: "GAIA pulse: boiler"
+  mode: restart
+  fields:
+    seconds: {description: "保持开启的时长"}
+  sequence:
+    - action: switch.turn_on
+      target: {entity_id: switch.boiler}
+    - delay: {seconds: "{{ seconds | int }}"}
+    - action: switch.turn_off
+      target: {entity_id: switch.boiler}
+```
+
+`off` 会停止该脚本并关闭开关。GAIA 只对文件中列出的实体调用 `/api/states/<entity>`、
+`script.turn_on`、`script.turn_off` 和 `switch.turn_off`，使用 `GAIA_HA_TOKEN` 中的长期令牌。
+限制，直说：等待期间 Home Assistant 重启会丢掉延时，开关会一直开着，直到 GAIA 自己的兜底定时器或
+所有者把它关掉。设备本身支持 MQTT 时，优先使用 `tasmota-mqtt` 或 `shelly-mqtt`。
+
+**电动车充电桩（OCPP 1.6J）。** 充电桩主动连接唯一的中央系统并保持 WebSocket 打开；GAIA 可以作为
+运营方文件中充电桩的中央系统。在充电桩自己的设置里填写：中央系统地址 `wss://<gaia>/ocpp/<充电点 id>`、
+充电点 id，以及一个足够长的随机密码（HTTP Basic，OCPP Security Profile 1——始终走 wss）。文件里只写
+密码的 SHA-256：
+
+```bash
+python3 -c 'import secrets; print(secrets.token_urlsafe(24))'        # 充电桩的密码
+printf %s '<这个密码>' | sha256sum                                        # 写入文件的 password_sha256
+```
+
+```yaml
+  - id: wallbox-garage
+    kind: ocpp16
+    topic: WB-GARAGE-01            # 充电点 id，与充电桩里的设置一致
+    channel: 1                     # 枪号；只有一个时为 1
+    password_sha256: "<64 hex>"
+    max_current_a: 16              # 开启期间的电流（6-63 A）
+    local_tags: ["04A2B3C4D5"]     # 所有者自己的 RFID 卡，让在桩前刷卡充电照常可用
+    expect_on_w: 2000              # 低于该电流下车辆的用电
+    off_max_w: 50
+    effect_timeout_s: 60           # 车辆需要 10-30 秒开始取电
+    max_on_s: 14400
+    access: owner
+    owner: "0x…"
+```
+
+开启 N 秒的 `on` 是带 GAIA `id_tag`（默认 `GAIA`）的 `RemoteStartTransaction`，并附带 `TxProfile`
+充电曲线：从开始起 `max_current_a`，**从第 N 秒起 0 A**。这条曲线就是充电桩自己的硬停止；随后 GAIA
+的兜底定时器结束交易。不支持 Smart Charging 的充电桩设置 `device_timer: false`：启动时不带曲线，只能
+靠 GAIA 的兜底定时器结束，较弱。`off` 是 `RemoteStopTransaction`。计量来自充电桩本身：启动后 GAIA
+要求每份计量报告每 10 秒带上 `Power.Active.Import` 和 `Energy.Active.Import.Register`，并用
+`TriggerMessage` 按需读取一份。从不报告功率的充电桩无法证明效果，会被拒绝。效果需要一辆想充电的车：
+充满或不在的车什么也显示不出来，这样的 `on` 不收费。
+
+限制，直说。充电桩只有**一个**中央系统：指向 GAIA 后，它不再向厂商的云和应用报告，它询问的一切都由
+GAIA 回答——只接受 GAIA 的标签和所有者 `local_tags` 的启动，拒绝其他卡片，也拒绝厂商的
+`DataTransfer`。GAIA 只支持 OCPP 1.6J（不支持 2.0.1），充电会话保存在内存中：GAIA 重启后，充电桩
+按自己的曲线继续充电，GAIA 会从充电桩之后的报告中重新得知该会话。通过反向代理以 WebSocket 方式暴露
+这一路径：
+
+```nginx
+location /ocpp/ {
+    proxy_pass http://127.0.0.1:9320;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Authorization $http_authorization;
+    proxy_read_timeout 300s;     # 充电桩的心跳是 60 秒
+}
+```
+
+2026-12-06 用模拟充电点、真实的 WebSocket 和真实的 GAIA 测试过
+（`artifacts/gaia-ocpp-2026-12-06/e2e_simulator.py`）：所有者签名的 30 分钟 `on` 变成了一次远程启动，
+在 1800 秒处降到 0 A，GAIA 读到 3680 W 并确认效果；`off` 停止了交易，在 0 W 确认。尚未接入真实充电桩。
+
+**不支持什么，为什么。** 按设定值控制的温控器、空调和热泵：「21 °C」的效果是一个在数分钟到数小时内
+变化的温度，判定的 20 秒窗口无法测量；通过带计量的插座切换这类设备的电源现在就可以。调光器、
+窗帘和阀门需要各自的效果证明。门锁、大门、燃气和报警器永远不在范围内（见上表）。
 
 ### 运营方为每个执行器设定什么
 
@@ -401,6 +490,26 @@ flowchart TD
 hub 发送它之前，经该 hub 来的买方都是匿名的：演示照常可用，那里付费的 `on` 不会被其他任何人打断，
 而真实插座的所有者使用免费的签名方式。
 
+## 所有者的代理：在合适的时刻切换
+
+[`scripts/owner_agent.py`](../../scripts/owner_agent.py) 是一个小型代理，所有者在自己的机器上每隔几分钟运行
+一次。它读取数据、做出判断，只有在规则要求时才发送一条签名的所有者指令（`gaia.owner.command@v1`，
+免费）；GAIA 仍照常执行所有限制和租用。规则见 [`config/owner-agent.example.yaml`](../../config/owner-agent.example.yaml)：
+
+| 规则 | 读取什么 | 何时开启 |
+|---|---|---|
+| `cheapest_window` | `gaia.power.window@v1`（经由 hub $0.002，信用账户密钥放在 `AIMARKET_API_KEY`） | 日前电价中最便宜的 `hours` 小时已经开始时，开启剩余的时长（每条指令最多 `max_on_s`） |
+| `air_quality` | modelmarket.dev 天气「门」的免费工具 `air_quality_now`（底层是 GAIA 的 `gaia.air.read@v1`） | PM2.5 达到 `pm25_on_above` 时，开启 `minutes` 分钟 |
+
+```bash
+python3 scripts/owner_agent.py config/owner-agent.example.yaml          # 试运行：显示它会做什么
+GAIA_OWNER_KEY_FILE=~/.gaia/owner.key python3 scripts/owner_agent.py my-agent.yaml --apply
+```
+
+2026-12-06 用 `air_quality` 规则对柏林、阈值 15 µg/m³ 试运行，输出
+`purifier-01: would switch on for 1800 s — PM2.5 17.3 µg/m³ >= 15.0 (dry run)`。状态文件防止代理在
+上一次 `on` 运行期间重复发送。「预计下雨就不浇水」的规则暂时没有：GAIA 没有降水读数，而湿度不是雨。
+
 ## 电量统计
 
 每个插座的电表同时也记录了它背后的电器是如何被使用的。GAIA 为所有者保存这份记录，只在所有者选择出售
@@ -525,7 +634,9 @@ curl -s -X POST https://iot.modelmarket.dev/ai-market/v2/invoke -H 'Content-Type
 公开演示只运行一个**模拟**插座（`plug-sim-01`，一台 1500 W 电暖器），配置见
 [`config/actuators.yaml`](../../config/actuators.yaml)。使用真实硬件时：
 
-1. 一个**带电能计量芯片**的 Tasmota 插座，接入你的 MQTT broker，并能响应 `Status 8`。
+1. 一个带计量的设备：能响应 `Status 8` 的**带电能计量芯片**的 Tasmota 插座或继电器，或开启 MQTT RPC
+   的 Shelly Gen2+ PM 型号，接入你的 MQTT broker；或带独立功率传感器和脉冲脚本的 Home Assistant 开关
+   （见上文）。更多示例（Tasmota 第二路继电器、Shelly Pro 4PM 的一个通道、Home Assistant）见示例文件。
 2. 你的执行器文件，参照 [`config/actuators.example.yaml`](../../config/actuators.example.yaml)：
    ```yaml
    actuators:
@@ -552,6 +663,8 @@ curl -s -X POST https://iot.modelmarket.dev/ai-market/v2/invoke -H 'Content-Type
    GAIA_ACTUATORS_FILE=/path/to/actuators.yaml
    GAIA_MQTT_BROKER=mqtts://broker.example:8883
    GAIA_MQTT_USERNAME=gaia            # 密码来自你的密钥库，绝不放在 git 中的文件里
+   GAIA_HA_URL=http://homeassistant.local:8123   # 仅用于 kind: homeassistant
+   GAIA_HA_TOKEN=…                    # Home Assistant 长期访问令牌，来自你的密钥库
    GAIA_ACTUATION_TOKEN=…             # 紧急停止 API 的 Bearer 令牌
    ORACLE_TRUSTED_HUBS=https://<hub>=<它的 signer_public_key>   # 哪些付款方声明有效
    GAIA_CONSUMPTION_PRICE_USD=0.01    # 统计的价格；GAIA_CONSUMPTION_SAMPLE_S=60

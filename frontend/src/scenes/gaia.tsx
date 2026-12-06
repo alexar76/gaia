@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
+import { motion } from "../CosmicCanvas";
 import { Billboard, Line, Text } from "@react-three/drei";
 import * as THREE from "three";
 import { useLocale } from "../i18n";
@@ -248,7 +249,12 @@ export default function Scene() {
     []
   );
 
+  const setupFrames = useRef(0);
   useFrame(({ clock }, rawDelta) => {
+    // Paused by the visitor or by prefers-reduced-motion: keep the still frame. The first frames still run, so a
+    // visitor who starts paused sees the scene set up (labels, bars) rather than an empty stage.
+    if (motion.paused && setupFrames.current >= 3) return;
+    setupFrames.current += 1;
     const dt = Math.min(rawDelta, 1 / 30); // clamp big frames (tab refocus)
     const t = clock.elapsedTime;
 

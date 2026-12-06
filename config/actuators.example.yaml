@@ -37,3 +37,64 @@ actuators:
       sale: false
       resolution: hour            # or day: sell only daily totals
       history_days: 30
+
+  # The second relay of a two-relay Tasmota device with a per-channel meter (Power and Current
+  # come as lists; run "SetOption129 1" once so Total does too). GAIA sends Power2 / PulseTime2.
+  - id: dual-relay-boiler
+    kind: tasmota-mqtt
+    topic: tasmota_dual_r3
+    channel: 2
+    label: "Water heater on relay 2"
+    expect_on_w: 1200
+    max_on_s: 3600
+    access: owner
+    owner: "0x0000000000000000000000000000000000000001"
+
+  # A Shelly Gen2+ PM model (here channel 3 of a Pro 4PM) with MQTT and "RPC over MQTT" enabled.
+  # topic: its MQTT topic prefix (Settings → MQTT; by default the device id). ON is Switch.Set with
+  # toggle_after, the switch's own off timer. Models without "PM" do not meter and cannot be used.
+  - id: garage-heater
+    kind: shelly-mqtt
+    topic: shellypro4pm-a8032ab1c2d3
+    channel: 3
+    label: "Garage heater (Shelly Pro 4PM, switch 3)"
+    expect_on_w: 600
+    max_on_s: 1800
+    access: owner
+    owner: "0x0000000000000000000000000000000000000001"
+
+  # A switch in the owner's Home Assistant (a Zigbee relay, say), metered by the sensor of exactly
+  # its load, with the owner's pulse script (on, wait "seconds", off; mode: restart) as the hard
+  # stop — template in docs/ACTUATION.md. Needs GAIA_HA_URL and GAIA_HA_TOKEN.
+  - id: towel-rail
+    kind: homeassistant
+    switch: switch.bathroom_towel_rail
+    power_sensor: sensor.bathroom_towel_rail_power
+    energy_sensor: sensor.bathroom_towel_rail_energy   # optional
+    pulse_script: script.gaia_pulse_towel_rail
+    label: "Bathroom towel rail (Zigbee relay via Home Assistant)"
+    expect_on_w: 300
+    max_on_s: 3600
+    access: owner
+    owner: "0x0000000000000000000000000000000000000001"
+
+  # An EV charger speaking OCPP 1.6J, with GAIA as its central system: set in the charger
+  # wss://<gaia>/ocpp/WB-GARAGE-01, the charge point id WB-GARAGE-01 and a long random password;
+  # only the password's SHA-256 goes here. Expose /ocpp/ as a WebSocket in the reverse proxy
+  # (snippet in docs/ACTUATION.md). ON is RemoteStartTransaction with a charging profile that
+  # drops to 0 A at the paid end (the charger's own hard stop; device_timer: false for a
+  # charger without Smart Charging).
+  - id: wallbox-garage
+    kind: ocpp16
+    topic: WB-GARAGE-01
+    channel: 1
+    password_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    max_current_a: 16
+    local_tags: ["04A2B3C4D5"]   # the owner's own RFID cards
+    label: "Garage wallbox"
+    expect_on_w: 2000
+    off_max_w: 50
+    effect_timeout_s: 60
+    max_on_s: 14400
+    access: owner
+    owner: "0x0000000000000000000000000000000000000001"

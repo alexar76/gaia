@@ -1,0 +1,23 @@
+# The owner's agent (scripts/owner_agent.py): switch your own devices when GAIA's readings say so.
+# Each actuator id is one the GAIA operator registered with you as owner (or your wallet as a delegate).
+#
+#   GAIA_OWNER_KEY_FILE=~/.gaia/owner.key   the owner's or a delegate's wallet key (never in git)
+#   AIMARKET_API_KEY=…                     a hub credit account, only for cheapest_window ($0.002 a call)
+#
+# Dry run first:   python3 scripts/owner_agent.py config/owner-agent.example.yaml
+# Then, every 10 minutes from cron or a systemd timer (UTC):   … --apply --state /var/lib/gaia-agent/state.json
+gaia: https://iot.modelmarket.dev
+rules:
+  # A 2 kW water heater: two hours a day, in the cheapest two hours of the German day-ahead prices.
+  - type: cheapest_window
+    actuator: boiler-01
+    zone: DE-LU          # or any zone gaia.power.window@v1 lists
+    hours: 2
+    load_kw: 2
+    max_on_s: 3600       # one command covers at most this; the next run sends the rest
+  # An air purifier on a metering plug: half an hour whenever outdoor PM2.5 reaches 25 µg/m³.
+  - type: air_quality
+    actuator: purifier-01
+    city: Berlin         # or latitude/longitude
+    pm25_on_above: 25
+    minutes: 30

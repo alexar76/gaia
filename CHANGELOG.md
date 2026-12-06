@@ -2,6 +2,43 @@
 
 Notable changes to `aimarket-gaia-gateway`. Earlier releases: the git history.
 
+## 0.6.0 — 2026-12-06
+
+### Added
+- **EV chargers over OCPP 1.6J** (`kind: ocpp16`; `gaia/ocpp.py`, `gaia/devices/ocpp_charger.py`, `/ocpp/<charge point id>`
+  WebSocket): GAIA is the charger's central system. Basic auth against the password's SHA-256 in the operator's file;
+  starts only for GAIA's tag and the owner's `local_tags`; meter reports configured after boot (power and energy
+  every 10 s) and read on demand with TriggerMessage. `on` is RemoteStartTransaction with a TxProfile that drops to
+  0 A at the paid end (the charger's own hard stop; `device_timer: false` without Smart Charging); `off` is
+  RemoteStopTransaction. A session that started before a GAIA restart is learned again from the meter reports.
+  Plausibility profile `ocpp_evse`: up to 43.5 kW, and the energy register checked against that, not a socket's 3680 W.
+  End-to-end tested against a simulated charge point (`artifacts/gaia-ocpp-2026-12-06/e2e_simulator.py`); no
+  physical charger yet.
+
+### Fixed
+- Real actuators on a GAIA without live relays stamped frozen simulation time: the clock is real-time whenever the
+  actuators file lists a real device.
+
+## 0.5.0 — 2026-12-06
+
+### Added
+- Device control beyond one Tasmota plug (`gaia/devices/plug.py`, `gaia/devices/homeassistant.py`, `docs/ACTUATION.md`
+  in five languages):
+  - **Tasmota multi-relay devices:** `channel: 1-8` sends `Power<n>` / `PulseTime<n>` and reads that channel's own
+    meter; a whole-device number for channel 2+ is refused as no report (with the `SetOption129 1` hint for totals).
+  - **Shelly Gen2+ PM** (`kind: shelly-mqtt`): RPC over MQTT, `Switch.Set` with `toggle_after` as the device's own
+    off timer, `Switch.GetStatus` as the meter; models without metering are refused; `channel` is the switch id.
+  - **Home Assistant** (`kind: homeassistant`): a `switch.*`, the `sensor.*` that meters exactly its load (W/kW,
+    fresh within five minutes), optionally an energy sensor, and the owner's pulse script as the hard stop. GAIA calls
+    only `script.turn_on`, `script.turn_off` and `switch.turn_off`. Needs `GAIA_HA_URL` and `GAIA_HA_TOKEN`.
+- **An owner's agent** (`scripts/owner_agent.py`, `config/owner-agent.example.yaml`): signed owner commands when a rule
+  says so — the cheapest window of day-ahead prices (`gaia.power.window@v1` through a hub) or high PM2.5 (the free
+  weather door); dry run by default.
+
+### Not added, on purpose
+- Setpoints (thermostats, air conditioners, heat pumps): the effect takes minutes, longer than a verdict's window.
+- A rain rule for the owner's agent: GAIA has no precipitation reading yet.
+
 ## 0.4.0 — 2026-11-22
 
 ### Added

@@ -282,6 +282,9 @@ _SOURCE_FIELD_PHYSICS = {
     },
     "dea_hotspots": {"brightness_k": FieldPhysics(100.0, 1500.0, 1400.0, None, 0.1, z_check=False)},
     "noaa_spc_storm_reports": {"wind_mps": FieldPhysics(0.0, 135.0, 135.0, None, 0.1, z_check=False)},
+    # An EV charger (gaia/devices/ocpp_charger.py): up to 63 A on three phases, and its power steps from 0 to the
+    # car's full draw within seconds of a start.
+    "ocpp_evse": {"power_w": FieldPhysics(0.0, 43_500.0, 43_500.0, None, 10.0, z_check=False)},
 }
 
 # Hard checks disqualify their field outright: physics violations (bounds,
@@ -386,7 +389,8 @@ class PlausibilityVerifier:
         values = reading.get("values") or {}
         history = self._prior_history(device_id, reading)
         prev = history[-1] if history else None
-        source_physics = _SOURCE_FIELD_PHYSICS.get(getattr(device, "policy_id", None), {})
+        profile = getattr(device, "physics_profile", None) or getattr(device, "policy_id", None)
+        source_physics = _SOURCE_FIELD_PHYSICS.get(profile, {})
 
         for fname, value in values.items():
             phys = source_physics.get(fname, PHYSICS.get(fname))
@@ -414,7 +418,8 @@ class PlausibilityVerifier:
         sib = self._siblings(device_id, values, reading)
         checks.extend(sib)
 
-        checks.extend(self._electrical_consistency(values, prev, reading))
+        checks.extend(self._electrical_consistency(
+            values, prev, reading, max_power_w=float(getattr(device, "max_power_w", _SOCKET_MAX_W))))
 
         # Round FIRST, then compare. The rounded number is the one that leaves this
         # process (envelope `verify_score` / `delivery_verdict.score`), and the hub's
@@ -525,7 +530,7 @@ class PlausibilityVerifier:
 
     @staticmethod
     def _electrical_consistency(values: dict[str, Any], prev: dict[str, Any] | None,
-                                reading: dict[str, Any]) -> list[Check]:
+                                reading: dict[str, Any], *, max_power_w: float = 3680.0) -> list[Check]:
         """Cross-field physics for the energy meter: the electrical channels must
         agree with each other, so a meter can't fabricate one field within its
         (gross) bounds while the others stay honest. Two invariants:
@@ -562,7 +567,7 @@ class PlausibilityVerifier:
             if isinstance(prev_e, (int, float)):
                 dt_h = max(0.0, (_parse_ts(reading.get("ts", "")) - _parse_ts(prev.get("ts", ""))) / 3600.0)
                 delta = float(e) - float(prev_e)
-                cap = _SOCKET_MAX_W * dt_h + 5.0
+                cap = max_power_w * dt_h + 5.0
                 ok = delta <= cap
                 out.append(Check("consistency:energy", ok,
                                  f"Δenergy {delta:.2f}Wh vs socket maximum {cap:.2f}Wh"))

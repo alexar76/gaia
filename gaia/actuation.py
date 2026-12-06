@@ -11,8 +11,9 @@ of a command is due only when the command's effect is MEASURED:
     2. before        an attested meter reading of the plug
     3. command       a record (actuator, command, duration, expected effect, seq,
                      nonce, time) signed with the plug's key
-    4. apply         a real Tasmota plug gets ON together with PulseTime, so it
-                     switches itself off after the paid duration even if GAIA is gone
+    4. apply         a real Tasmota plug gets ON together with PulseTime (a Shelly:
+                     Switch.Set with toggle_after), so it switches itself off after
+                     the paid duration even if GAIA is gone
     5. after         readings until the expected effect shows or the window closes
     6. verdict       evaluate(): signatures by the pinned key, same device, ordered
                      in time, effect within the window, physics plausible
@@ -65,6 +66,9 @@ from gaia.plausibility import Check, PlausibilityVerifier, Verdict
 log = logging.getLogger("gaia.actuation")
 
 COMMANDS = ("on", "off")
+#: sim-plug: the public demo; the others are real devices on the operator's MQTT broker.
+KINDS = ("sim-plug", "tasmota-mqtt", "shelly-mqtt", "homeassistant", "ocpp16")
+MQTT_KINDS = ("tasmota-mqtt", "shelly-mqtt")
 ACCESS = ("owner", "public")
 RESOLUTIONS = ("hour", "day")
 #: Reading timestamps are whole seconds (SimClock.iso); command time is too.
@@ -83,7 +87,7 @@ def actuation_enabled() -> bool:
 class ActuatorSpec:
     actuator_id: str
     label: str
-    kind: str                      # sim-plug | tasmota-mqtt
+    kind: str                      # sim-plug | tasmota-mqtt | shelly-mqtt | homeassistant | ocpp16
     expect_on_w: float             # metered power that proves "on"
     off_max_w: float = 10.0        # metered power that proves "off"
     min_on_s: float = 10.0
@@ -91,7 +95,21 @@ class ActuatorSpec:
     cooldown_s: float = 30.0
     effect_timeout_s: float = 20.0
     load_w: float | None = None    # sim-plug: the appliance behind the plug
-    topic: str | None = None       # tasmota-mqtt: the plug's %topic%
+    topic: str | None = None       # tasmota-mqtt: %topic%; shelly-mqtt: topic prefix; ocpp16: charge point id
+    channel: int | None = None     # Tasmota relay 1-8, Shelly switch 0-15, OCPP connector 1-10
+    # homeassistant: the switch, the sensor that meters exactly its load, optionally an energy sensor,
+    # and the owner's pulse script (on, wait, off — the hard stop in Home Assistant).
+    ha_switch: str | None = None
+    ha_power: str | None = None
+    ha_energy: str | None = None
+    ha_pulse_script: str | None = None
+    # ocpp16: the charge point's password (SHA-256 only), GAIA's id tag for remote starts, the owner's own cards,
+    # the current while on, and whether the charger's charging profile is the hard stop (Smart Charging).
+    ocpp_password_sha256: str | None = None
+    ocpp_id_tag: str | None = None
+    ocpp_local_tags: tuple[str, ...] = ()
+    ocpp_max_current_a: float | None = None
+    ocpp_device_timer: bool = True
     latitude: float | None = None
     longitude: float | None = None
     site: str = "actuation-site-1"
@@ -108,7 +126,7 @@ class ActuatorSpec:
         # not this endpoint's.
         out = {k: v for k, v in asdict(self).items()
                if v is not None and k not in ("topic", "owner", "delegates")
-               and not k.startswith("consumption_")}
+               and not k.startswith(("consumption_", "ha_", "ocpp_"))}
         out["commands"] = list(COMMANDS)
         out["consumption"] = ({"for_sale": True, "resolution": self.consumption_resolution,
                                "history_days": self.consumption_history_days}
@@ -273,6 +291,8 @@ class ActuationController:
     """Runs commands against the operator's actuators, with every safety gate in front."""
 
     POLL_S = 1.0
+    #: The OCPP central system when the file lists chargers (set by build_controller), else None.
+    ocpp_central = None
 
     def __init__(self, fleet: Any, clock: Any, specs: list[ActuatorSpec], *,
                  journal_path: str | Path | None = None, kill_file: str | Path | None = None,
@@ -690,15 +710,98 @@ def _consumption_from(aid: str, raw: dict[str, Any]) -> tuple[bool, str, int]:
     return sale, resolution, days
 
 
+def _channel_from(aid: str, kind: str, raw: dict[str, Any]) -> int | None:
+    """Which relay of a multi-relay device; each kind keeps its own numbering."""
+    if raw.get("channel") is None:
+        return None
+    if kind not in MQTT_KINDS + ("ocpp16",):
+        raise ValueError(f"{aid}: channel is for tasmota-mqtt, shelly-mqtt and ocpp16 devices")
+    try:
+        channel = int(raw["channel"])
+    except (TypeError, ValueError):
+        raise ValueError(f"{aid}: channel must be a whole number") from None
+    if kind == "tasmota-mqtt" and not 1 <= channel <= 8:
+        raise ValueError(f"{aid}: a Tasmota channel is the relay number, 1-8")
+    if kind == "shelly-mqtt" and not 0 <= channel <= 15:
+        raise ValueError(f"{aid}: a Shelly channel is the switch id, 0-15")
+    if kind == "ocpp16" and not 1 <= channel <= 10:
+        raise ValueError(f"{aid}: an OCPP channel is the connector id, 1-10")
+    return channel
+
+
+def _ocpp_from(aid: str, kind: str, raw: dict[str, Any]) -> dict[str, Any]:
+    keys = ("password_sha256", "id_tag", "local_tags", "max_current_a", "device_timer")
+    if kind != "ocpp16":
+        given = [k for k in keys if k in raw]
+        if given:
+            raise ValueError(f"{aid}: {', '.join(given)} are for kind: ocpp16")
+        return {}
+    import re
+
+    cp_id = str(raw.get("topic") or "")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,48}", cp_id):
+        raise ValueError(f"{aid}: topic is the OCPP charge point id: 1-48 letters, digits, '.', '_' or '-'")
+    digest = str(raw.get("password_sha256") or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"{aid}: password_sha256 must be the SHA-256 (64 hex) of the charger's password; "
+                         "the password itself never goes in this file")
+    tag_re = re.compile(r"[A-Za-z0-9._:-]{1,20}")   # OCPP 1.6 idToken: CiString20
+    id_tag = str(raw.get("id_tag") or "GAIA")
+    local = raw.get("local_tags") or []
+    if not isinstance(local, list):
+        raise ValueError(f"{aid}: local_tags must be a list of the owner's RFID card ids")
+    for tag in [id_tag, *map(str, local)]:
+        if not tag_re.fullmatch(tag):
+            raise ValueError(f"{aid}: id tag {tag!r} must be 1-20 letters, digits or . _ : -")
+    if id_tag in map(str, local):
+        raise ValueError(f"{aid}: id_tag is GAIA's own; list the owner's cards apart from it")
+    current = float(raw.get("max_current_a", 16))
+    if not 6 <= current <= 63:
+        raise ValueError(f"{aid}: max_current_a must be 6-63 A")
+    device_timer = raw.get("device_timer", True)
+    if not isinstance(device_timer, bool):
+        raise ValueError(f"{aid}: device_timer must be true or false")
+    return {"ocpp_password_sha256": digest, "ocpp_id_tag": id_tag,
+            "ocpp_local_tags": tuple(dict.fromkeys(map(str, local))), "ocpp_max_current_a": current,
+            "ocpp_device_timer": device_timer}
+
+
+def _home_assistant_from(aid: str, kind: str, raw: dict[str, Any]) -> dict[str, str | None]:
+    keys = ("switch", "power_sensor", "energy_sensor", "pulse_script")
+    if kind != "homeassistant":
+        given = [k for k in keys if raw.get(k)]
+        if given:
+            raise ValueError(f"{aid}: {', '.join(given)} are for kind: homeassistant")
+        return {}
+    from gaia.devices.homeassistant import check_entity
+
+    missing = [k for k in ("switch", "power_sensor", "pulse_script") if not raw.get(k)]
+    if missing:
+        raise ValueError(f"{aid}: a homeassistant actuator needs {', '.join(missing)} "
+                         "(the switch, the sensor that meters exactly its load, the owner's pulse script)")
+    if raw.get("topic"):
+        raise ValueError(f"{aid}: topic is for MQTT devices; a homeassistant actuator names entities")
+    return {
+        "ha_switch": check_entity(str(raw["switch"]), "switch", f"{aid}: switch"),
+        "ha_power": check_entity(str(raw["power_sensor"]), "sensor", f"{aid}: power_sensor"),
+        "ha_energy": (check_entity(str(raw["energy_sensor"]), "sensor", f"{aid}: energy_sensor")
+                      if raw.get("energy_sensor") else None),
+        "ha_pulse_script": check_entity(str(raw["pulse_script"]), "script", f"{aid}: pulse_script"),
+    }
+
+
 def _spec_from(raw: dict[str, Any]) -> ActuatorSpec:
     kind = str(raw.get("kind", ""))
-    if kind not in ("sim-plug", "tasmota-mqtt"):
-        raise ValueError(f"actuator kind must be sim-plug or tasmota-mqtt, not {kind!r}")
+    if kind not in KINDS:
+        raise ValueError(f"actuator kind must be one of {', '.join(KINDS)}, not {kind!r}")
     aid = str(raw.get("id", ""))
     if not aid or len(aid) > 64 or not all(c.isalnum() or c in "-_" for c in aid):
         raise ValueError("actuator id: 1-64 letters, digits, '-' or '_'")
-    if kind == "tasmota-mqtt" and not raw.get("topic"):
-        raise ValueError(f"{aid}: a tasmota-mqtt actuator needs its topic")
+    if kind in MQTT_KINDS + ("ocpp16",) and not raw.get("topic"):
+        raise ValueError(f"{aid}: a {kind} actuator needs its topic")
+    channel = _channel_from(aid, kind, raw)
+    ha = _home_assistant_from(aid, kind, raw)
+    ocpp = _ocpp_from(aid, kind, raw)
     access, owner, delegates = _access_from(aid, kind, raw)
     sale, resolution, history_days = _consumption_from(aid, raw)
     spec = ActuatorSpec(
@@ -709,6 +812,7 @@ def _spec_from(raw: dict[str, Any]) -> ActuatorSpec:
         effect_timeout_s=float(raw.get("effect_timeout_s", 20.0)),
         load_w=float(raw["load_w"]) if raw.get("load_w") is not None else None,
         topic=str(raw["topic"]) if raw.get("topic") else None,
+        channel=channel, **ha, **ocpp,
         latitude=float(raw["latitude"]) if raw.get("latitude") is not None else None,
         longitude=float(raw["longitude"]) if raw.get("longitude") is not None else None,
         site=str(raw.get("site", "actuation-site-1")),
@@ -724,8 +828,8 @@ def _spec_from(raw: dict[str, Any]) -> ActuatorSpec:
         raise ValueError(f"{aid}: effect_timeout_s 1-120 s, cooldown_s >= 0")
     if kind == "sim-plug" and (spec.load_w is None or spec.load_w < spec.expect_on_w):
         raise ValueError(f"{aid}: a sim-plug needs load_w >= expect_on_w")
-    if kind == "tasmota-mqtt" and not spec.topic:
-        raise ValueError(f"{aid}: a tasmota-mqtt actuator needs its topic")
+    if kind in MQTT_KINDS and not spec.topic:
+        raise ValueError(f"{aid}: a {kind} actuator needs its topic")
     return spec
 
 
@@ -747,23 +851,77 @@ def load_specs(path: str | Path | None = None) -> list[ActuatorSpec]:
     ids = [s.actuator_id for s in specs]
     if len(ids) != len(set(ids)):
         raise ValueError(f"{p}: duplicate actuator id")
+    seen: dict[tuple[str, int], str] = {}
+    passwords: dict[str, str] = {}
+    for s in specs:
+        if s.kind != "ocpp16":
+            continue
+        key = (str(s.topic), s.channel or 1)
+        if key in seen:
+            raise ValueError(f"{p}: {s.actuator_id} and {seen[key]} name the same charger connector")
+        seen[key] = s.actuator_id
+        if passwords.setdefault(str(s.topic), str(s.ocpp_password_sha256)) != s.ocpp_password_sha256:
+            raise ValueError(f"{p}: the connectors of charge point {s.topic} give different passwords")
     return specs
+
+
+def real_actuators_listed() -> bool:
+    """True when actuation is on and the operator's file lists a real device (anything but sim-plug)."""
+    if not actuation_enabled():
+        return False
+    try:
+        return any(s.kind != "sim-plug" for s in load_specs())
+    except Exception:  # noqa: BLE001 — a bad file is reported by build_controller, not here
+        return False
+
+
+def build_ocpp_central(specs: list[ActuatorSpec]):
+    """The OCPP central system for the file's chargers, or None when it lists none."""
+    chargers = [s for s in specs if s.kind == "ocpp16"]
+    if not chargers:
+        return None
+    from gaia.ocpp import ChargePoint, OcppCentral
+
+    points: dict[str, ChargePoint] = {}
+    for s in chargers:
+        cp = points.setdefault(str(s.topic), ChargePoint(str(s.topic), str(s.ocpp_password_sha256)))
+        cp.id_tags.update({str(s.ocpp_id_tag), *s.ocpp_local_tags})
+    return OcppCentral(points)
 
 
 def build_controller(fleet: Any, clock: Any, *, key_dir: str) -> ActuationController | None:
     """Register the operator's plugs and return the controller, or None when off."""
     if not actuation_enabled():
         return None
-    from gaia.devices.plug import MqttLink, SmartPlugSim, TasmotaPlug
+    from gaia.devices.plug import MqttLink, ShellyPlug, SmartPlugSim, TasmotaPlug
 
     specs = load_specs()
     link: MqttLink | None = None
+    ha_client = None
+    central = build_ocpp_central(specs)
     registered: list[ActuatorSpec] = []
     for spec in specs:
         try:
             if spec.kind == "sim-plug":
                 fleet.add(SmartPlugSim(spec.actuator_id, clock, load_w=float(spec.load_w or 0),
                                        site=spec.site, key_dir=key_dir))
+            elif spec.kind == "ocpp16":
+                from gaia.devices.ocpp_charger import OcppCharger
+
+                fleet.add(OcppCharger(spec.actuator_id, clock, central=central, cp_id=str(spec.topic),
+                                      connector=spec.channel or 1, id_tag=str(spec.ocpp_id_tag),
+                                      max_current_a=float(spec.ocpp_max_current_a or 16),
+                                      device_timer=spec.ocpp_device_timer, site=spec.site, key_dir=key_dir))
+            elif spec.kind == "homeassistant":
+                from gaia.devices.homeassistant import HomeAssistantClient, HomeAssistantPlug
+
+                if ha_client is None:
+                    ha_client = HomeAssistantClient(os.environ.get("GAIA_HA_URL", "").strip(),
+                                                    os.environ.get("GAIA_HA_TOKEN", "").strip())
+                fleet.add(HomeAssistantPlug(spec.actuator_id, clock, client=ha_client,
+                                            switch=str(spec.ha_switch), power=str(spec.ha_power),
+                                            energy=spec.ha_energy, pulse_script=str(spec.ha_pulse_script),
+                                            site=spec.site, key_dir=key_dir))
             else:
                 if link is None:
                     broker = os.environ.get("GAIA_MQTT_BROKER", "").strip()
@@ -772,18 +930,27 @@ def build_controller(fleet: Any, clock: Any, *, key_dir: str) -> ActuationContro
                     link = MqttLink(broker, username=os.environ.get("GAIA_MQTT_USERNAME", ""),
                                     password=os.environ.get("GAIA_MQTT_PASSWORD", ""))
                     link.start()
-                fleet.add(TasmotaPlug(spec.actuator_id, clock, link=link,
-                                      topic=str(spec.topic), site=spec.site, key_dir=key_dir))
+                if spec.kind == "shelly-mqtt":
+                    fleet.add(ShellyPlug(spec.actuator_id, clock, link=link, prefix=str(spec.topic),
+                                         channel=spec.channel if spec.channel is not None else 0,
+                                         site=spec.site, key_dir=key_dir))
+                else:
+                    fleet.add(TasmotaPlug(spec.actuator_id, clock, link=link, topic=str(spec.topic),
+                                          channel=spec.channel if spec.channel is not None else 1,
+                                          site=spec.site, key_dir=key_dir))
             registered.append(spec)
         except Exception as exc:  # noqa: BLE001 — one bad plug must not take GAIA down
             log.error("actuator %s not registered: %s", spec.actuator_id, exc)
     data_dir = Path(os.environ.get("GAIA_ACTUATION_DIR", "") or Path(key_dir).parent)
-    return ActuationController(fleet, clock, registered,
-                               journal_path=data_dir / "actuation.jsonl",
-                               kill_file=data_dir / "ACTUATION_KILL",
-                               lease_path=data_dir / "actuation-leases.json")
+    controller = ActuationController(fleet, clock, registered,
+                                     journal_path=data_dir / "actuation.jsonl",
+                                     kill_file=data_dir / "ACTUATION_KILL",
+                                     lease_path=data_dir / "actuation-leases.json")
+    # The app mounts wss://…/ocpp/<charge point id> only when this is set (gaia/app.py).
+    controller.ocpp_central = central
+    return controller
 
 
-__all__ = ["ACCESS", "ActuatorSpec", "ActuationController", "COMMANDS", "Lease",
+__all__ = ["ACCESS", "ActuatorSpec", "ActuationController", "COMMANDS", "KINDS", "Lease", "build_ocpp_central", "real_actuators_listed",
            "actuation_enabled",
            "build_controller", "command_canonical", "evaluate", "load_specs", "sign_command"]

@@ -6,7 +6,7 @@ a kettle somewhere else would "prove" that a heater came on. A metering plug (Sh
 Plug, Tasmota with an energy chip) measures exactly its own socket, so "relay on" and
 "power rose" are the same physical fact.
 
-Two kinds, one interface (``set_relay`` + an attested ``read``):
+Three kinds, one interface (``set_relay`` + an attested ``read``):
 
 * :class:`SmartPlugSim` — a simulated plug with a configured appliance load (the
   public demo's heater). Same physics contract as every GAIA simulator.
@@ -14,6 +14,9 @@ Two kinds, one interface (``set_relay`` + an attested ``read``):
   ``PulseTime``, so the plug switches itself off after the paid duration even if GAIA
   is gone; the meter is read on demand with ``Status 8``. GAIA's key signs what the
   plug reported — custody of the report, as with every relay, not a secure element.
+  ``channel`` picks one relay of a multi-relay device with a per-channel meter.
+* :class:`ShellyPlug` — a real Shelly Gen2+ "PM" switch over MQTT RPC: ON carries
+  ``toggle_after`` (the switch's own off timer), the meter is read with ``Switch.GetStatus``.
 
 Both sign meter readings AND command records with the one device key: the plug is
 one identity, whatever it is asked to do or report.
@@ -199,7 +202,14 @@ class MqttLink:
 
 
 class TasmotaPlug(SmartPlug):
-    """A real Tasmota metering plug on the operator's broker (topic = its %topic%)."""
+    """A real Tasmota metering plug or relay on the operator's broker (topic = its %topic%).
+
+    ``channel`` picks one relay of a multi-relay device (Power2, PulseTime2 …; Tasmota's own
+    1-based numbering). Its meter must be that channel's own: a multi-channel energy device
+    reports Power, Current and (with ``SetOption129 1``) Total as lists, one per channel, and
+    GAIA takes the channel's entry. A single number on channel 2+ is the whole device's draw,
+    which would let one channel "prove" another, so it is refused as no report.
+    """
 
     model = "GAIA-PLUG (Tasmota over MQTT)"
     #: A meter report older than this is not evidence of the plug's present state.
@@ -207,20 +217,27 @@ class TasmotaPlug(SmartPlug):
     STATUS_WAIT_S = 4.0
 
     def __init__(self, device_id: str, clock: SimClock, *, link: MqttLink, topic: str,
-                 **kw: Any):
+                 channel: int = 1, **kw: Any):
         super().__init__(device_id, clock, **kw)
         if not topic or any(c in topic for c in "#+/\0 "):
             raise ValueError("topic is the plug's Tasmota %topic%: one word, no '/' or wildcards")
+        if not isinstance(channel, int) or not 1 <= channel <= 8:
+            raise ValueError("a Tasmota channel is the relay number, 1-8")
         self.topic = topic
+        self.channel = channel
+        self._power_keys = ("POWER", "POWER1") if channel == 1 else (f"POWER{channel}",)
+        self._meter_problem: str | None = None
         self.link = link
-        self.source = (f"Tasmota plug '{topic}' via the operator's MQTT broker "
-                       f"{link.host}:{link.port}; GAIA signs what the plug reported")
+        self.source = (f"Tasmota plug '{topic}'" + (f" relay {channel}" if channel != 1 else "")
+                       + f" via the operator's MQTT broker {link.host}:{link.port}; "
+                       "GAIA signs what the plug reported")
         self._state: dict[str, Any] = {}
         self._fresh = threading.Event()
         link.subscribe(f"stat/{topic}/STATUS8", self._on_status)
         link.subscribe(f"tele/{topic}/SENSOR", self._on_status)
         link.subscribe(f"stat/{topic}/RESULT", self._on_result)
-        link.subscribe(f"stat/{topic}/POWER", self._on_power)
+        for key in self._power_keys:
+            link.subscribe(f"stat/{topic}/{key}", self._on_power)
 
     # MQTT callbacks (broker thread) ────────────────────────────────────────
 
@@ -229,16 +246,34 @@ class TasmotaPlug(SmartPlug):
         energy = (data.get("StatusSNS") or data).get("ENERGY")
         if not isinstance(energy, dict):
             return
+        power, problem = self._mine(energy.get("Power"), "Power")
+        total, total_problem = self._mine(energy.get("Total"), "Total")
+        current, _ = self._mine(energy.get("Current"), "Current")
+        voltage = energy.get("Voltage")
+        if isinstance(voltage, list):  # one mains, sometimes reported per channel
+            voltage = voltage[self.channel - 1] if len(voltage) >= self.channel else None
+        self._meter_problem = problem or total_problem
         self._state.update({
-            "power_w": energy.get("Power"), "voltage_v": energy.get("Voltage"),
-            "current_a": energy.get("Current"), "total_kwh": energy.get("Total"),
+            "power_w": power, "voltage_v": voltage, "current_a": current, "total_kwh": total,
             "at": time.time(),
         })
         self._fresh.set()
 
+    def _mine(self, value: Any, name: str) -> tuple[Any, str | None]:
+        """This channel's entry of a per-channel list, or the single value of a one-channel meter."""
+        if isinstance(value, list):
+            if len(value) >= self.channel:
+                return value[self.channel - 1], None
+            return None, f"{name} lists {len(value)} channel(s), not relay {self.channel}"
+        if self.channel == 1 or value is None:
+            return value, None
+        hint = " (set SetOption129 1 for per-channel totals)" if name == "Total" else ""
+        return None, (f"{name} is one number for the whole device, not relay {self.channel}'s "
+                      f"own{hint}")
+
     def _on_result(self, _topic: str, payload: bytes) -> None:
         data = json.loads(payload.decode("utf-8"))
-        state = data.get("POWER", data.get("POWER1"))
+        state = next((data[k] for k in self._power_keys if k in data), None)
         if state in ("ON", "OFF"):
             self._state["relay"] = state == "ON"
 
@@ -254,10 +289,11 @@ class TasmotaPlug(SmartPlug):
             if not duration_s or duration_s <= 0:
                 raise ValueError("ON needs a positive duration: plugs never stay on unbounded")
             # PulseTime first, in the same Backlog: the plug's own timer is the hard stop.
+            n = self.channel
             self.link.publish(f"cmnd/{self.topic}/Backlog",
-                              f"PulseTime1 {pulse_time(duration_s)}; Power1 ON")
+                              f"PulseTime{n} {pulse_time(duration_s)}; Power{n} ON")
         else:
-            self.link.publish(f"cmnd/{self.topic}/Power1", "OFF")
+            self.link.publish(f"cmnd/{self.topic}/Power{self.channel}", "OFF")
 
     @property
     def relay_is_on(self) -> bool:
@@ -269,6 +305,9 @@ class TasmotaPlug(SmartPlug):
         self._fresh.wait(self.STATUS_WAIT_S)
         st = dict(self._state)
         age = time.time() - float(st.get("at") or 0)
+        if age <= self.MAX_REPORT_AGE_S and self._meter_problem:
+            raise DeviceOffline(f"{self.device_id}: no energy report for this relay: "
+                                f"{self._meter_problem}")
         if age > self.MAX_REPORT_AGE_S or st.get("power_w") is None:
             raise DeviceOffline(f"{self.device_id}: no fresh energy report from the plug")
         power = float(st["power_w"])
@@ -285,4 +324,140 @@ class TasmotaPlug(SmartPlug):
         return out
 
 
-__all__ = ["PLUG_FIELDS", "MqttLink", "SmartPlug", "SmartPlugSim", "TasmotaPlug", "pulse_time"]
+# ── Shelly Gen2+ over MQTT RPC ────────────────────────────────────────────────
+
+
+def _valid_prefix(prefix: str) -> bool:
+    """A Shelly MQTT topic prefix: path segments, no wildcards, no empty segment."""
+    return (bool(prefix) and len(prefix) <= 128 and not any(c in prefix for c in "#+\0 ")
+            and all(prefix.split("/")))
+
+
+class ShellyPlug(SmartPlug):
+    """A real Shelly Gen2+ metering switch (Plus/Pro/Gen3/Gen4 "PM" models) on the operator's broker.
+
+    Shelly's RPC over MQTT: a request goes to ``<prefix>/rpc`` with a ``src``; the answer comes
+    back on ``<src>/rpc``. ON is ``Switch.Set`` with ``toggle_after``, the switch's own timer, so
+    it turns itself off after the paid duration even if GAIA or the broker goes away (Tasmota's
+    PulseTime, in Shelly words). The meter is read on demand with ``Switch.GetStatus`` (apower,
+    voltage, current, aenergy.total). A model without metering (e.g. Plus 1, not Plus 1PM)
+    reports no ``apower`` and is refused as no report: GAIA charges only for a measured effect.
+    Gen1 devices (``shellies/…`` topics) speak another protocol and are not supported.
+    """
+
+    model = "GAIA-PLUG (Shelly Gen2+ over MQTT RPC)"
+    MAX_REPORT_AGE_S = 15.0
+    STATUS_WAIT_S = 4.0
+
+    def __init__(self, device_id: str, clock: SimClock, *, link: MqttLink, prefix: str,
+                 channel: int = 0, **kw: Any):
+        super().__init__(device_id, clock, **kw)
+        if not _valid_prefix(prefix):
+            raise ValueError("prefix is the Shelly's MQTT topic prefix (e.g. shellyplus1pm-a8032ab1c2d3): "
+                             "no wildcards, spaces or empty segments")
+        if not isinstance(channel, int) or not 0 <= channel <= 15:
+            raise ValueError("a Shelly channel is the switch id, 0-15")
+        if not all(c.isalnum() or c in "-_" for c in device_id):
+            raise ValueError("device id: letters, digits, '-' or '_' (it names the reply topic)")
+        self.prefix = prefix
+        self.channel = channel
+        self.link = link
+        self.src = f"gaia-{device_id}"
+        self.source = (f"Shelly '{prefix}' switch:{channel} via the operator's MQTT broker "
+                       f"{link.host}:{link.port}; GAIA signs what the switch reported")
+        self._state: dict[str, Any] = {}
+        self._fresh = threading.Event()
+        self._seq = 0
+        self._want: int | None = None
+        self._lock = threading.Lock()
+        link.subscribe(f"{self.src}/rpc", self._on_reply)
+        link.subscribe(f"{prefix}/events/rpc", self._on_event)
+
+    def _call(self, method: str, params: dict[str, Any], *, expect_reply: bool = False) -> int:
+        with self._lock:
+            self._seq += 1
+            rid = self._seq
+            if expect_reply:
+                # Set before publishing: the answer may arrive on the broker thread before
+                # publish() returns, and must not be dropped as someone else's.
+                self._want = rid
+        self.link.publish(f"{self.prefix}/rpc", json.dumps(
+            {"id": rid, "src": self.src, "method": method, "params": params}))
+        return rid
+
+    # MQTT callbacks (broker thread) ────────────────────────────────────────
+
+    def _take_status(self, status: dict[str, Any]) -> bool:
+        if "output" in status:
+            self._state["relay"] = bool(status["output"])
+        if "apower" in status:
+            aenergy = status.get("aenergy") if isinstance(status.get("aenergy"), dict) else {}
+            self._state.update({"power_w": status.get("apower"), "voltage_v": status.get("voltage"),
+                                "current_a": status.get("current"),
+                                "total_wh": aenergy.get("total"), "at": time.time()})
+            return True
+        return False
+
+    def _on_reply(self, _topic: str, payload: bytes) -> None:
+        data = json.loads(payload.decode("utf-8"))
+        if data.get("id") != self._want:
+            return  # Switch.Set acknowledgements and stale answers
+        result = data.get("result")
+        if isinstance(result, dict) and result.get("id", self.channel) == self.channel:
+            if not self._take_status(result):
+                self._state["no_meter"] = True
+        elif data.get("error"):
+            self._state["error"] = str((data["error"] or {}).get("message") or data["error"])[:200]
+        self._fresh.set()
+
+    def _on_event(self, _topic: str, payload: bytes) -> None:
+        data = json.loads(payload.decode("utf-8"))
+        if data.get("method") != "NotifyStatus":
+            return
+        status = (data.get("params") or {}).get(f"switch:{self.channel}")
+        if isinstance(status, dict) and "output" in status:
+            self._state["relay"] = bool(status["output"])
+
+    # Commands ──────────────────────────────────────────────────────────────
+
+    def set_relay(self, on: bool, duration_s: float | None = None) -> None:
+        if on:
+            if not duration_s or duration_s <= 0:
+                raise ValueError("ON needs a positive duration: plugs never stay on unbounded")
+            # Whole seconds, rounded up: the switch never turns off before it was paid to.
+            seconds = int(-(-float(duration_s) // 1))
+            self._call("Switch.Set", {"id": self.channel, "on": True, "toggle_after": seconds})
+        else:
+            self._call("Switch.Set", {"id": self.channel, "on": False})
+
+    @property
+    def relay_is_on(self) -> bool:
+        return bool(self._state.get("relay"))
+
+    def sample(self) -> dict[str, float]:
+        self._fresh.clear()
+        self._state.pop("error", None)
+        self._state.pop("no_meter", None)
+        self._call("Switch.GetStatus", {"id": self.channel}, expect_reply=True)
+        self._fresh.wait(self.STATUS_WAIT_S)
+        st = dict(self._state)
+        if st.get("error"):
+            raise DeviceOffline(f"{self.device_id}: the Shelly answered an error: {st['error']}")
+        if st.get("no_meter"):
+            raise DeviceOffline(f"{self.device_id}: switch:{self.channel} reports no power "
+                                "(not a metering PM model); nothing to verify an effect with")
+        age = time.time() - float(st.get("at") or 0)
+        if age > self.MAX_REPORT_AGE_S or st.get("power_w") is None:
+            raise DeviceOffline(f"{self.device_id}: no fresh energy report from the Shelly")
+        power = float(st["power_w"])
+        voltage = float(st.get("voltage_v") or 0.0)
+        current = float(st.get("current_a") or 0.0)
+        out = {"power_w": power, "energy_wh": float(st.get("total_wh") or 0.0),
+               "relay_on": 1.0 if st.get("relay") else 0.0}
+        if voltage > 0:
+            out.update({"voltage_v": voltage, "current_a": current})
+        return out
+
+
+__all__ = ["PLUG_FIELDS", "MqttLink", "ShellyPlug", "SmartPlug", "SmartPlugSim", "TasmotaPlug",
+           "pulse_time"]
