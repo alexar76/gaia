@@ -283,7 +283,7 @@ def test_parse_trusted_hubs_keeps_padding_and_drops_what_is_not_a_key(caplog):
         got = parse_trusted_hubs(raw)
     assert got == {HUB: (HUB_KEY.public_b64,), "https://b.example": (OTHER_KEY.public_b64,)}
     assert HUB_KEY.public_b64.endswith("=")
-    assert caplog.text.count("ignoring an entry") == 3
+    assert caplog.text.count("ignoring a malformed hub-trust configuration entry") == 3
 
 
 @pytest.mark.parametrize("raw, has_hubs, want", [
