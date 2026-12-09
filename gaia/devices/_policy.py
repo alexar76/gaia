@@ -243,7 +243,8 @@ def _om_selling_without_licence(origin: str) -> bool:
     ``AIFACTORY_CRYPTO_ENABLED`` is the ecosystem's "payments are on" switch — with
     it off every invoke is served free, which is inside the free tier's terms.
     """
-    if not origin.rstrip("/").lower().endswith("open-meteo.com"):
+    host = (urlparse(origin if "://" in origin else f"//{origin}").hostname or "").lower().rstrip(".")
+    if host != "open-meteo.com" and not host.endswith(".open-meteo.com"):
         return False
     if _env("GAIA_OM_ALLOW_HOSTED_COMMERCIAL", "0") in ("1", "true", "TRUE"):
         return False  # operator asserts they hold a commercial plan for this origin
