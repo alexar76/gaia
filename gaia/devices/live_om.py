@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import threading
 from typing import Any
+from urllib.parse import urlsplit
 
 from gaia.clock import SimClock
 from gaia.devices._live_base import LiveDevice, _num
@@ -59,6 +60,11 @@ class OpenMeteoWeather(LiveDevice):
             "&wind_speed_unit=ms"
             f"{_om_apikey_suffix()}"
         )
+        # The operator's sync also carries IFS. The default blend can return null
+        # for every field even when IFS has a forecast for the same place and time.
+        host = (urlsplit(origin).hostname or "").rstrip(".")
+        hosted = host == "open-meteo.com" or host.endswith(".open-meteo.com")
+        self._ifs_url = None if hosted else f"{self.url}&models=ecmwf_ifs025"
 
     def map(self, payload: Any) -> dict[str, float | None]:
         cur = (payload or {}).get("current") or {}
@@ -68,6 +74,13 @@ class OpenMeteoWeather(LiveDevice):
             "pressure_hpa": _num(cur.get("surface_pressure")),
             "wind_mps": _num(cur.get("wind_speed_10m")),
         }
+
+    def sample(self) -> dict[str, float]:
+        values = super().sample()
+        if values or self._ifs_url is None:
+            return values
+        forecast = self.map(self._fetch(self._ifs_url))
+        return {key: value for key, value in forecast.items() if value is not None}
 
 
 # ── Open-Meteo air quality ────────────────────────────────────────────────────

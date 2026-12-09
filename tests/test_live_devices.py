@@ -219,6 +219,54 @@ def test_open_meteo_weather(monkeypatch, tmp_path):
     assert v["pressure_hpa"] == pytest.approx(1007.9)
 
 
+def test_self_host_weather_reads_ifs_when_blend_is_empty(monkeypatch, tmp_path):
+    monkeypatch.setenv("GAIA_OM_BASE_URL", "http://open-meteo:8080")
+    wx = OpenMeteoWeather("om-wx-01", SimClock(), key_dir=tmp_path)
+    calls = []
+
+    def forecast(url, **kw):
+        calls.append(url)
+        current = {"temperature_2m": None, "relative_humidity_2m": None,
+                   "surface_pressure": None, "wind_speed_10m": None}
+        if url == wx.url + "&models=ecmwf_ifs025":
+            current.update(temperature_2m=2.8, relative_humidity_2m=98, surface_pressure=1007.2)
+        return httpx.Response(200, json={"current": current}, request=httpx.Request("GET", url))
+
+    stub_get(monkeypatch, forecast)
+    assert wx.read()["reading"]["values"] == {
+        "temperature_c": 2.8, "humidity_pct": 98, "pressure_hpa": 1007.2,
+    }
+    assert calls == [wx.url, wx.url + "&models=ecmwf_ifs025"]
+
+
+@pytest.mark.parametrize(("origin", "temperature", "requests"), [
+    ("http://open-meteo:8080", 0.0, 1),
+    ("http://open-meteo:8080", None, 2),
+    ("https://api.open-meteo.com", None, 1),
+    ("https://customer-api.open-meteo.com:443", None, 1),
+])
+def test_weather_keeps_real_blend_values_and_refuses_empty_readings(
+    monkeypatch, tmp_path, origin, temperature, requests,
+):
+    monkeypatch.setenv("GAIA_OM_BASE_URL", origin)
+    monkeypatch.delenv("AIFACTORY_CRYPTO_ENABLED", raising=False)
+    wx = OpenMeteoWeather("om-wx-01", SimClock(), key_dir=tmp_path)
+    calls = []
+
+    def forecast(url, **kw):
+        calls.append(url)
+        return httpx.Response(200, json={"current": {"temperature_2m": temperature}},
+                              request=httpx.Request("GET", url))
+
+    stub_get(monkeypatch, forecast)
+    if temperature is None:
+        with pytest.raises(DeviceOffline, match="upstream answered with no values"):
+            wx.read()
+    else:
+        assert wx.read()["reading"]["values"] == {"temperature_c": temperature}
+    assert len(calls) == requests
+
+
 def test_open_meteo_air(monkeypatch, tmp_path):
     stub_get(monkeypatch, _get_returning(OM_AQ))
     v = OpenMeteoAirQuality("om", SimClock(), key_dir=tmp_path).sample()
