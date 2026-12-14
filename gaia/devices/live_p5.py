@@ -14,12 +14,16 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
+import threading
+import time
 import xml.etree.ElementTree as ET
 from typing import Any
 from urllib.parse import quote
 
 from gaia.clock import SimClock
+from gaia.devices._catalog_refresh import CatalogRefresh
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import LiveDevice, _env, _num
 from gaia.devices.live_p0 import geojson_centroid, signed_cluster_read
@@ -436,6 +440,10 @@ class UsDroughtMonitor(LiveDevice):
         policy = require_approved_source("usdm")
         policy.require_endpoint(self.url)
         self.headers = {"Accept": "application/json"}
+        self._cache_lock = threading.Lock()
+        self._cached_at = 0.0
+        self._states: list[dict[str, Any]] = []
+        self._refresh = CatalogRefresh(self._refresh_catalog, timeout_s=8.0, cooldown_s=60.0)
 
     def _fetch_states(self) -> list[dict[str, Any]]:
         # Latest published Thursday map: request a two-week window ending today.
@@ -444,7 +452,11 @@ class UsDroughtMonitor(LiveDevice):
         end = date.today()
         start = end - timedelta(days=14)
         rows: list[dict[str, Any]] = []
+        failures = 0
+        deadline = time.monotonic() + 180
         for fips in _US_STATE_CENTROIDS:
+            if time.monotonic() >= deadline:
+                raise DeviceOffline(f"{self.device_id}: USDM refresh budget exceeded")
             q = (
                 f"{self.url}?aoi={quote(fips)}"
                 f"&startdate={start.month}/{start.day}/{start.year}"
@@ -454,23 +466,53 @@ class UsDroughtMonitor(LiveDevice):
             try:
                 payload = self._fetch(q)
             except DeviceOffline:
-                continue
-            if not isinstance(payload, list) or not payload:
-                continue
+                payload = None
             # Prefer the newest mapDate for this state.
             newest = None
-            for item in payload:
+            for item in payload if isinstance(payload, list) else ():
                 if isinstance(item, dict) and item.get("mapDate"):
                     if newest is None or str(item["mapDate"]) > str(newest.get("mapDate")):
                         newest = item
             if newest is None:
+                # All states use one host. Do not spend 50 connect timeouts
+                # on the same outage, or publish a truncated replacement.
+                failures += 1
+                if failures >= 3:
+                    raise DeviceOffline(f"{self.device_id}: USDM repeatedly unavailable")
                 continue
+            failures = 0
             newest = dict(newest)
             newest["_fips"] = fips
             rows.append(newest)
         if not rows:
             raise DeviceOffline(f"{self.device_id}: USDM state statistics empty")
         return rows
+
+    def _refresh_catalog(self) -> None:
+        # A previous worker may have finished between the cache check and run().
+        with self._cache_lock:
+            if self._states and time.monotonic() - self._cached_at < 3600:
+                return
+        rows = self._fetch_states()
+        with self._cache_lock:
+            if len(rows) < len(self._states):
+                raise DeviceOffline(f"{self.device_id}: incomplete USDM refresh")
+            self._states, self._cached_at = rows, time.monotonic()
+
+    def _snapshot(self) -> tuple[list[dict[str, Any]], float]:
+        # The map is weekly. Recheck hourly and never hide the age of a fallback.
+        with self._cache_lock:
+            age = time.monotonic() - self._cached_at
+            if self._states and age < 3600:
+                return self._states, age
+        try:
+            self._refresh.run()
+        except DeviceOffline:
+            with self._cache_lock:
+                if not self._states or time.monotonic() - self._cached_at >= 86400:
+                    raise
+        with self._cache_lock:
+            return self._states, time.monotonic() - self._cached_at
 
     def collect_hotspots(self, payload: Any, *, limit: int | None = None) -> list[dict[str, Any]]:
         rows = payload if isinstance(payload, list) else []
@@ -522,13 +564,15 @@ class UsDroughtMonitor(LiveDevice):
         }
 
     def read(self) -> dict[str, Any]:
-        rows = self._fetch_states()
+        rows, age = self._snapshot()
         hotspots = self.collect_hotspots(rows)
         return signed_cluster_read(
             self,
             hotspots,
             numeric_keys=("severity_score", "drought_pct", "latitude", "longitude"),
             meta_keys=("state", "category", "map_date"),
+            reading_meta={"cache_age_s": age, "cache_stale": age >= 3600,
+                          "states_reporting": len(rows)},
         )
 
 
@@ -541,7 +585,7 @@ class GeoShakeQuake(LiveDevice):
     model = "GAIA-GEOSHAKE"
     policy_id = "geoshake"
     fields = {
-        "magnitude": "Mw",
+        "magnitude": "magnitude",
         "depth_km": "km",
         "latitude": "deg",
         "longitude": "deg",
@@ -549,41 +593,52 @@ class GeoShakeQuake(LiveDevice):
     source = (
         "https://api.geoshake.org/developer "
         "(GeoShake community earthquake catalog; CC BY 4.0 — credit GeoShake. "
-        "Complementary community network — not a USGS or EMSC replacement. "
+        "Magnitude and epicentre from the matched agency solution when available. "
         "Empty catalog → offline.)"
     )
     url = "https://api.geoshake.org/api/events?limit=100&hours=168"
-    _fdsn_url = (
-        "https://api.geoshake.org/fdsnws/event/1/query"
-        "?format=text&limit=100&orderby=time&minmag=0"
-    )
     _default_limit = 100
 
     def __init__(self, device_id: str, clock: SimClock, **kw):
         super().__init__(device_id, clock, **kw)
         policy = require_approved_source("geoshake")
         policy.require_endpoint(self.url)
-        policy.require_endpoint(self._fdsn_url)
 
     def collect_hotspots(self, payload: Any, *, limit: int | None = None) -> list[dict[str, Any]]:
         scored: list[tuple[float, dict[str, Any]]] = []
         if isinstance(payload, list):
+            now_ms = int(time.time() * 1000)
             for row in payload:
                 if not isinstance(row, dict):
                     continue
-                lat = _num(row.get("lat") if row.get("lat") is not None else row.get("latitude"))
-                lon = _num(row.get("lon") if row.get("lon") is not None else row.get("longitude"))
-                mag = _num(row.get("mag") if row.get("mag") is not None else row.get("magnitude"))
-                depth = _num(row.get("depth") if row.get("depth") is not None else row.get("depth_km"))
-                if lat is None or lon is None or mag is None:
+                # v1 pairs the network trigger with an agency event. Never mix
+                # the two epicentres or rank uncalibrated Mgs estimates.
+                origin_ms = row.get("originMs")
+                if "official" in row or "v" in row:
+                    # The upstream can return months of events despite hours=168.
+                    if type(origin_ms) is not int or not 0 <= now_ms - origin_ms <= 168 * 3_600_000:
+                        continue
+                    row = row.get("official")
+                if not isinstance(row, dict) or str(row.get("magType")).lower() == "mgs":
                     continue
-                scored.append((float(mag), {
-                    "magnitude": float(mag),
-                    "depth_km": float(depth) if depth is not None else 0.0,
-                    "latitude": float(lat),
-                    "longitude": float(lon),
+                lat = _num(row.get("lat", row.get("latitude")))
+                lon = _num(row.get("lon", row.get("longitude")))
+                mag = _num(row.get("magnitude", row.get("mag")))
+                if (lat is None or not -90 <= lat <= 90 or lon is None or not -180 <= lon <= 180
+                        or mag is None or not math.isfinite(mag)):
+                    continue
+                point: dict[str, Any] = {
+                    "magnitude": mag, "latitude": lat, "longitude": lon,
                     "region": str(row.get("place") or row.get("region") or "")[:160],
-                }))
+                    "agency": str(row.get("source") or "")[:64],
+                    "event_id": str(row.get("eventId") or "")[:100],
+                }
+                depth = _num(row.get("depth_km", row.get("depth")))
+                if depth is not None and math.isfinite(depth):
+                    point["depth_km"] = depth
+                if type(origin_ms) is int:
+                    point["origin_ms"] = origin_ms
+                scored.append((mag, point))
         elif isinstance(payload, str):
             for line in payload.splitlines():
                 if not line or line.startswith("#") or line.startswith("EventID"):
@@ -618,18 +673,13 @@ class GeoShakeQuake(LiveDevice):
         return dict(self.collect_hotspots(payload, limit=1)[0])
 
     def read(self) -> dict[str, Any]:
-        try:
-            payload = self._fetch(self.url)
-            hotspots = self.collect_hotspots(payload)
-        except DeviceOffline:
-            # FDSN text fallback (same licence).
-            text = self._fetch_text(self._fdsn_url)
-            hotspots = self.collect_hotspots(text)
+        # The provider's FDSN text feed now omits magnitude and depth.
+        hotspots = self.collect_hotspots(self._fetch(self.url))
         return signed_cluster_read(
             self,
             hotspots,
             numeric_keys=("magnitude", "depth_km", "latitude", "longitude"),
-            meta_keys=("region",),
+            meta_keys=("region", "agency", "event_id", "origin_ms"),
         )
 
 
@@ -875,11 +925,13 @@ class NasaDonki(LiveDevice):
 
     def __init__(self, device_id: str, clock: SimClock, **kw):
         super().__init__(device_id, clock, **kw)
-        key = (_env("GAIA_NASA_API_KEY", "") or _env("NASA_API_KEY", "") or "DEMO_KEY").strip()
-        self.url = (
-            "https://api.nasa.gov/DONKI/notifications"
-            f"?type=all&api_key={quote(key)}"
-        )
+        key = _env("GAIA_NASA_API_KEY") or _env("NASA_API_KEY")
+        # Use the direct public CCMC feed when the operator has no NASA key.
+        # A configured key must only ever be sent to api.nasa.gov.
+        if key and key != "DEMO_KEY":
+            self.url = "https://api.nasa.gov/DONKI/notifications?type=all&api_key=" + quote(key, safe="")
+        else:
+            self.url = "https://ccmc.gsfc.nasa.gov/DONKI-API/get/notifications?type=all"
         policy = require_approved_source("nasa_donki")
         policy.require_endpoint(self.url)
 
@@ -891,14 +943,17 @@ class NasaDonki(LiveDevice):
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            mtype = str(row.get("messageType") or "")
+            mtype = str(row.get("messageType") or "").strip()
+            message_id = str(row.get("messageID") or "").strip()
+            if not mtype or not message_id:
+                continue
             score = 3.0 if mtype.upper() in {"CME", "FLR", "SEP", "MPC"} else 2.0
             scored.append((score, {
                 "severity_score": score,
                 "latitude": self._lat,
                 "longitude": self._lon,
                 "message_type": mtype[:32],
-                "message_id": str(row.get("messageID") or "")[:64],
+                "message_id": message_id[:64],
             }))
         if not scored:
             raise DeviceOffline(f"{self.device_id}: DONKI had no notifications")

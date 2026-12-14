@@ -21,7 +21,8 @@ WORKDIR /app
 COPY oracles/core /app/core
 COPY gaia /app/gaia
 
-RUN pip install --no-cache-dir -e "/app/core[pqc,postgres]" -e "/app/gaia[mqtt]"
+RUN pip install --no-cache-dir --constraint /app/core/constraints.txt \
+    -e "/app/core[pqc,postgres]" -e "/app/gaia[mqtt]"
 
 COPY --from=gazetteer /g/gazetteer.sqlite /app/gazetteer/gazetteer.sqlite
 ENV GAIA_GAZETTEER_PATH=/app/gazetteer/gazetteer.sqlite

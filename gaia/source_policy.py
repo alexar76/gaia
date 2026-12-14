@@ -572,7 +572,7 @@ APPROVED_SOURCES: dict[str, SourcePolicy] = {
         "nasa_donki", "NASA DONKI notifications", "NASA open data",
         "Commercial reuse of NASA science products is permitted; cite NASA/CCMC DONKI and do not imply endorsement.",
         "NASA DONKI notifications",
-        ("api.nasa.gov",),
+        ("api.nasa.gov", "ccmc.gsfc.nasa.gov"),
         licence_url="https://www.earthdata.nasa.gov/engage/open-data-services-and-software/data-and-information-policy",
     ),
     "ea_hydrology": SourcePolicy(

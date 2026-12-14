@@ -263,6 +263,49 @@ def test_geoshake_empty_is_offline(tmp_path):
         dev.collect_hotspots("#EventID|Time\n")
 
 
+def test_geoshake_uses_the_matched_agency_solution_without_inventing_depth(tmp_path, monkeypatch):
+    import time
+
+    from gaia.attestation import verify_reading
+
+    dev = GeoShakeQuake("geoshake-01", SimClock(realtime=True), key_dir=str(tmp_path))
+    origin = int(time.time() * 1000) - 60_000
+    payload = [
+        {"v": 1, "originMs": origin, "lat": 33.59, "lon": -118.67, "official": {
+            "lat": 33.85, "lon": -118.49, "magnitude": 2.94,
+            "source": "USGS", "eventId": "ci41589800"}},
+        {"v": 1, "originMs": origin, "lat": 7.8, "lon": -80.8, "mag": 9, "magType": "Mgs"},
+        {"originMs": origin, "lat": 5, "lon": 4, "official": {"magnitude": 8, "source": "invalid"}},
+        {"originMs": origin - 168 * 3_600_000, "official": {"lat": 3, "lon": 4, "magnitude": 7}},
+    ]
+    monkeypatch.setattr(dev, "_fetch", lambda url: payload)
+    monkeypatch.setattr(dev, "_fetch_text", lambda *a: pytest.fail("unexpected FDSN request"))
+    reply = dev.read()
+    reading = reply["reading"]
+    assert verify_reading(reading, reply["attestation"], dev.signer.public_key_b64)
+    assert reading["hotspot_count"] == 1
+    assert reading["values"] == {"magnitude": 2.94, "latitude": 33.85, "longitude": -118.49}
+    assert reading["units"]["magnitude"] != "Mw"
+    pin = reading["hotspots"][0]
+    assert pin["agency"] == "USGS" and pin["event_id"] == "ci41589800"
+    assert pin["origin_ms"] == origin
+    assert "depth_km" not in pin
+
+
+def test_geoshake_rejects_unmatched_or_invalid_solutions(tmp_path, monkeypatch):
+    dev = GeoShakeQuake("geoshake-01", SimClock(realtime=True), key_dir=str(tmp_path))
+    payload = [
+        {"lat": 3, "lon": 4, "mag": 9, "magType": "Mgs"},
+        {"lat": 3, "lon": 4, "official": None},
+        {"official": {"lat": 93, "lon": 4, "magnitude": 4}},
+        {"official": {"lat": 3, "lon": 4, "magnitude": "nan"}},
+    ]
+    monkeypatch.setattr(dev, "_fetch", lambda url: payload)
+    monkeypatch.setattr(dev, "_fetch_text", lambda *a: pytest.fail("unexpected FDSN request"))
+    with pytest.raises(DeviceOffline, match="catalog empty"):
+        dev.read()
+
+
 def test_naad_atom_hotspots(tmp_path):
     dev = NaadAlerts("naad-01", SimClock(realtime=True), key_dir=str(tmp_path))
     hs = dev.collect_hotspots(NAAD_ATOM)
@@ -336,6 +379,22 @@ def test_nasa_donki_empty_is_offline(tmp_path):
     dev = NasaDonki("donki-01", SimClock(realtime=True), key_dir=str(tmp_path))
     with pytest.raises(DeviceOffline):
         dev.collect_hotspots([])
+
+
+def test_donki_public_endpoint_and_operator_key_are_separate(monkeypatch, tmp_path):
+    from gaia.devices._policy import _assert_url_allowed
+
+    monkeypatch.delenv("GAIA_NASA_API_KEY", raising=False)
+    monkeypatch.delenv("NASA_API_KEY", raising=False)
+    public = NasaDonki("donki-01", SimClock(realtime=True), key_dir=str(tmp_path))
+    assert public.url == "https://ccmc.gsfc.nasa.gov/DONKI-API/get/notifications?type=all"
+    assert _assert_url_allowed(public.url) == public.url
+    require_approved_source("nasa_donki").require_endpoint(public.url)
+    with pytest.raises(DeviceOffline):
+        public.collect_hotspots([{}, {"messageType": "RBE"}])
+    monkeypatch.setenv("GAIA_NASA_API_KEY", "example/operator")
+    keyed = NasaDonki("donki-02", SimClock(realtime=True), key_dir=str(tmp_path))
+    assert keyed.url == "https://api.nasa.gov/DONKI/notifications?type=all&api_key=example%2Foperator"
 
 
 def test_metar_and_pegel_meshes_register_point_devices(tmp_path, monkeypatch):

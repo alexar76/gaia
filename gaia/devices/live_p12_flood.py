@@ -35,33 +35,26 @@ _VIGICRUES_GEOJSON = "https://www.vigicrues.gouv.fr/services/InfoVigiCru.geojson
 _VIGICRUES_TERENT = "https://www.vigicrues.gouv.fr/services/TerEntVigiCru.json"
 
 
-def _iso_age_s(raw: Any, *, naive_tz: timezone = timezone.utc) -> float | None:
-    if raw is None:
-        return None
-    if isinstance(raw, (int, float)):
-        ts = float(raw)
-        if ts > 1e12:
-            ts /= 1000.0
-        return time.time() - ts
-    text = str(raw).strip()
-    if not text:
-        return None
-    compact = text.replace(".", "-", 2).replace(" ", "T", 1)
+def _require_fresh_vic(device_id: str, payload: dict[str, Any]) -> None:
+    # A newer file timestamp must never override a stale or invalid bulletin.
+    raw = payload.get("DtHrInfoVigiCru", payload.get("DateHeureCreationFichier"))
     try:
-        when = datetime.fromisoformat(compact.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=naive_tz)
-    return (datetime.now(timezone.utc) - when.astimezone(timezone.utc)).total_seconds()
-
-
-def _reject_stale(device_id: str, raw: Any, *, label: str) -> None:
-    age = _iso_age_s(raw)
-    if age is None:
-        return
-    if age > _MAX_AGE_S or age < -3600:
-        raise DeviceOffline(f"{device_id}: {label} observation stale")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            ts = float(raw)
+            if ts > 1e12:
+                ts /= 1000.0
+        elif isinstance(raw, str) and re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", raw.strip()):
+            # Keep the decimal point in ISO fractional seconds.
+            when = datetime.fromisoformat(raw.strip())
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            ts = when.timestamp()
+        else:
+            raise ValueError
+    except (ValueError, OverflowError) as exc:
+        raise DeviceOffline(f"{device_id}: Vigicrues timestamp missing or invalid") from exc
+    if not -3600 <= time.time() - ts <= _MAX_AGE_S:
+        raise DeviceOffline(f"{device_id}: Vigicrues observation stale")
 
 
 def _cached(key: str, loader: Any) -> Any:
@@ -147,11 +140,7 @@ class VigicruesFlood(LiveDevice):
     def map(self, payload: Any) -> dict[str, float | None]:
         if not isinstance(payload, dict):
             raise DeviceOffline(f"{self.device_id}: Vigicrues empty")
-        _reject_stale(
-            self.device_id,
-            payload.get("DtHrInfoVigiCru") or payload.get("DateHeureCreationFichier"),
-            label="Vigicrues",
-        )
+        _require_fresh_vic(self.device_id, payload)
         features = payload.get("features")
         if not isinstance(features, list) or not features:
             raise DeviceOffline(f"{self.device_id}: Vigicrues GeoJSON empty (not all-clear)")

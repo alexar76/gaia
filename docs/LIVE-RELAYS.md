@@ -278,11 +278,11 @@ Same bar as P2–P4: reviewed `source_policy`, HTTPS allowlist, empty feed → o
 | `fintraffic-road-01` | `gaia.road.read@v1` | Digitraffic road weather `tie.digitraffic.fi` — cluster parent; viewport fans `road-st-*` pins from `hotspots[]` | **CC BY 4.0** — credit Fintraffic. Finnish roads only |
 | `fintraffic-rail-01` | `gaia.rail.read@v1` | Digitraffic train locations `rata.digitraffic.fi` — cluster → `rail-tr-*` pins | **CC BY 4.0** — credit Fintraffic. Finnish rail only |
 | `usdm-01` | `gaia.drought.read@v1` | U.S. Drought Monitor state area statistics — cluster → `drought-st-*` pins | Open data — **attribute NDMC / USDA / NOAA / NASA**. Weekly classification, not soil moisture |
-| `geoshake-01` | `gaia.quake.read@v1` | GeoShake events API / FDSN text — cluster quake pins | **CC BY 4.0** — credit GeoShake. Complementary — not a USGS/EMSC replacement |
+| `geoshake-01` | `gaia.quake.read@v1` | [GeoShake](https://api.geoshake.org/developer) events matched to agency solutions from the last 168 hours | **CC BY 4.0** — credit GeoShake. The relay excludes uncalibrated Mgs estimates and omits unavailable depth. |
 | `naad-01` | `gaia.alerts.read@v1` | Canada NAAD / Alert Ready Atom (polygon centroids when no point) | CAP-CP public redistribution — cite issuing authority. Canada only; empty ≠ all-clear |
 | `swpc-solarwind-01` | `gaia.spacewx.read@v1` | NOAA SWPC solar-wind speed + RTSW magnetometer | U.S. PD. Boulder map pin |
 | `swpc-xray-01` | `gaia.spacewx.read@v1` | NOAA SWPC GOES primary X-ray flux | U.S. PD. Soft X-ray irradiance — not a flare class alone |
-| `donki-01` | `gaia.spacewx.read@v1` | NASA DONKI notifications (`api.nasa.gov`) | NASA open data — **cite NASA/CCMC DONKI**; no endorsement. Uses `GAIA_NASA_API_KEY` / `NASA_API_KEY` or `DEMO_KEY` |
+| `donki-01` | `gaia.spacewx.read@v1` | [NASA CCMC DONKI notifications](https://ccmc.gsfc.nasa.gov/DONKI/api/) | NASA open data — **cite NASA/CCMC DONKI**. By default the relay reads the public CCMC feed. A configured `GAIA_NASA_API_KEY` or `NASA_API_KEY` is used only at `api.nasa.gov`. |
 
 ## P6 — hydrology, reservoirs, UV, and Irish weather
 
@@ -316,7 +316,7 @@ Same bar as P6: fixed HTTPS allowlist hosts, fail-closed on empty feeds, no NC.
 
 | device_id | SKU | Upstream | License / scope |
 |-----------|-----|----------|-----------------|
-| `ingv-01` | `gaia.quake.read@v1` | INGV FDSN event JSON | **CC BY 4.0** — cite INGV. Italy/regional catalog; complementary to USGS/EMSC |
+| `ingv-01` | `gaia.quake.read@v1` | [INGV FDSN event text](https://webservices.ingv.it/fdsnws/event/1/application.wadl), rolling seven-day window | **CC BY 4.0** — cite INGV. Italian and regional earthquakes, with magnitude scale when supplied. |
 | `cdip-*-01` (5 CA buoys) | `gaia.marine.read@v1` | CDIP ERDDAP `wave_agg` (Hs / Tp) | Unrestricted redistribute + **required acknowledgement** (CDIP / Scripps / USACE / CA DPR) + link [cdip.ucsd.edu](https://cdip.ucsd.edu/). In-situ waves — not NDBC txt, not Open-Meteo Marine |
 | `icos-*-01` (HTM, ZSF, LIN) | `gaia.ghg.read@v1` **new** | ICOS ATC NRT CO₂ zip via Carbon Portal | **CC BY 4.0** — cite ICOS + object PID. Needs `GAIA_ICOS_EMAIL`+`GAIA_ICOS_PASSWORD` (auto-refresh) or `GAIA_ICOS_CPAUTH_TOKEN` after accepting [ICOS licence](https://data.icos-cp.eu/licence) in the CP profile. Atmospheric GHG ≠ PM2.5 |
 

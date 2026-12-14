@@ -599,13 +599,11 @@ class VicFlood(LiveDevice):
         policy.require_endpoint(_VIC_TERENT)
 
     def map(self, payload: Any) -> dict[str, float | None]:
+        from gaia.devices.live_p12_flood import _require_fresh_vic
+
         if not isinstance(payload, dict):
             raise DeviceOffline(f"{self.device_id}: Vigicrues empty")
-        _reject_stale(
-            self.device_id,
-            payload.get("DtHrInfoVigiCru") or payload.get("DateHeureCreationFichier"),
-            label="Vigicrues",
-        )
+        _require_fresh_vic(self.device_id, payload)
         features = payload.get("features")
         if not isinstance(features, list) or not features:
             raise DeviceOffline(f"{self.device_id}: Vigicrues GeoJSON empty (not all-clear)")

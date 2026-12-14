@@ -20,6 +20,7 @@ from typing import Any
 
 from gaia.attestation import sign_reading
 from gaia.clock import SimClock
+from gaia.devices._catalog_refresh import CatalogRefresh
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import LiveDevice, _num
 from gaia.source_policy import require_approved_source
@@ -474,8 +475,7 @@ def _deep_value(body: Any, wanted: tuple[str, ...]) -> Any:
     return None
 
 
-def parse_ga_site_logs(payload: Any) -> list[dict[str, Any]]:
-    """Parse Geoscience Australia's public HAL site-log collection."""
+def _ga_site_logs(payload: Any) -> list[Any]:
     embedded = payload.get("_embedded") if isinstance(payload, dict) else None
     raw = embedded.get("siteLogs") if isinstance(embedded, dict) else None
     if not isinstance(raw, list):
@@ -484,6 +484,12 @@ def parse_ga_site_logs(payload: Any) -> list[dict[str, Any]]:
         raw = payload.get("siteLogs") if isinstance(payload, dict) else payload
     if not isinstance(raw, list):
         raise DeviceOffline("Geoscience Australia site-log response has no siteLogs list")
+    return raw
+
+
+def parse_ga_site_logs(payload: Any) -> list[dict[str, Any]]:
+    """Parse Geoscience Australia's public HAL site-log collection."""
+    raw = _ga_site_logs(payload)
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in raw:
@@ -495,8 +501,25 @@ def parse_ga_site_logs(payload: Any) -> list[dict[str, Any]]:
         if not _SAFE_STATION_ID.fullmatch(sid) or sid in seen:
             continue
         location = item.get("siteLocation") if isinstance(item.get("siteLocation"), dict) else item
-        lat = _num(_deep_value(location, ("latitude", "lat")))
-        lon = _num(_deep_value(location, ("longitude", "lon")))
+        approximate = location.get("approximatePosition", location)
+        if not isinstance(approximate, dict):
+            continue
+        position = approximate.get("geodeticPosition", approximate)
+        if not isinstance(position, dict):
+            continue
+        if "coordinates" in position:
+            # The adjacent cartesianPosition is an Earth-centred vector.
+            # GA siteLogs geodeticPosition uses latitude first, including
+            # stations where both coordinates would fit either axis.
+            coords = position["coordinates"]
+            if position.get("type") != "Point" or not isinstance(coords, list) or len(coords) not in (2, 3):
+                continue
+            lat, lon = _num(coords[0]), _num(coords[1])
+        else:
+            # Older deployments expose separate coordinate fields.
+            geographic = {key: value for key, value in position.items() if key != "cartesianPosition"}
+            lat = _num(_deep_value(geographic, ("latitude", "lat")))
+            lon = _num(_deep_value(geographic, ("longitude", "lon")))
         if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
             continue
         row: dict[str, Any] = {
@@ -525,9 +548,13 @@ class GaGnssInventory(LiveDevice):
     """Geoscience Australia public GNSS station metadata (inventory claim)."""
 
     model = "GAIA-GNSS-INVENTORY (Geoscience Australia)"
+    retain_hotspots_in_history = False
     fields = {"confidence": "ratio", "latitude": "deg", "longitude": "deg"}
     policy_id = "ga_gnss"
-    _URL = "https://gws.geodesy.ga.gov.au/siteLogs?size=2000"
+    # Full site logs include equipment histories. The whole directory exceeds
+    # LiveDevice's body limit, so fetch small pages and retain only station data.
+    _PAGE_SIZE = 100
+    _URL = f"https://gws.geodesy.ga.gov.au/siteLogs?size={_PAGE_SIZE}"
     timeout = 60.0
 
     def __init__(self, device_id: str, clock: SimClock, **kw: Any) -> None:
@@ -538,7 +565,10 @@ class GaGnssInventory(LiveDevice):
         self.url = self._URL
         self.query_gate = threading.Lock()
         self._state_lock = threading.Lock()
-        self._query_station: str | None = None
+        # Exact reads hold query_gate, but an ordinary directory read can run
+        # concurrently on another worker. Keep the selection local to its caller.
+        self._query = threading.local()
+        self._refresh = CatalogRefresh(self._refresh_catalog)
         self._stations: list[dict[str, Any]] | None = None
         self._cached_at = 0.0
         self._ttl_s = max(900.0, min(float(os.environ.get("GAIA_GNSS_GA_TTL_S", "21600")), 86_400.0))
@@ -546,13 +576,15 @@ class GaGnssInventory(LiveDevice):
         self._cache_path = Path(raw_path) if raw_path else None
         self._load_cache()
 
+    @property
+    def _query_station(self) -> str | None:
+        return getattr(self._query, "station", None)
+
     def set_station(self, value: Any) -> None:
-        with self._state_lock:
-            self._query_station = EurefGnssIntegrity.validate_station_id(value)
+        self._query.station = EurefGnssIntegrity.validate_station_id(value)
 
     def clear_station(self) -> None:
-        with self._state_lock:
-            self._query_station = None
+        self._query.station = None
 
     def _load_cache(self) -> None:
         path = self._cache_path
@@ -582,35 +614,73 @@ class GaGnssInventory(LiveDevice):
             except OSError:
                 pass
 
-    def _snapshot(self) -> tuple[list[dict[str, Any]], bool]:
+    def _refresh_catalog(self) -> None:
+        # A concurrent reader may have just finished a refresh between this
+        # caller's cache check and the start of the worker.
         with self._state_lock:
-            if self._stations is not None and time.monotonic() - self._cached_at < self._ttl_s:
-                return list(self._stations), False
-            stale = list(self._stations or [])
-        try:
-            first = self._fetch(self._URL)
-            rows = parse_ga_site_logs(first)
-            page = first.get("page") if isinstance(first, dict) else None
-            try:
-                total_pages = int(page.get("totalPages") or 1) if isinstance(page, dict) else 1
-            except (TypeError, ValueError):
-                total_pages = 1
-            if not 1 <= total_pages <= 100:
-                raise DeviceOffline("Geoscience Australia pagination exceeds safe page limit")
-            for page_no in range(1, total_pages):
-                rows.extend(parse_ga_site_logs(self._fetch(f"{self._URL}&page={page_no}")))
-            rows = sorted(
-                {str(row["station_id"]): row for row in rows}.values(),
-                key=lambda row: str(row["station_id"]),
-            )
-        except DeviceOffline:
-            if not stale:
-                raise
-            return stale, True
+            if self._stations and time.monotonic() - self._cached_at < self._ttl_s:
+                return
+
+        # Stop requesting more pages after five minutes. A slow transport can
+        # outlast this check, so the readers have their own shorter deadline.
+        deadline = time.monotonic() + 300
+        by_station: dict[str, dict[str, Any]] = {}
+        received = 0
+        pages, number = 1, 0
+        total = None
+        while number < pages:
+            if time.monotonic() >= deadline:
+                raise DeviceOffline("GA site-log refresh budget exceeded")
+            payload = self._fetch(self._URL if number == 0 else f"{self._URL}&page={number}")
+            page = payload.get("page", {}) if isinstance(payload, dict) else {}
+            if not isinstance(page, dict):
+                raise DeviceOffline("invalid GA site-log pagination")
+            count = len(_ga_site_logs(payload))
+            if number == 0:
+                pages = page.get("totalPages", 1)
+                total = page.get("totalElements")
+                if type(pages) is not int or not 1 <= pages <= 100:
+                    raise DeviceOffline("invalid GA site-log page count")
+                if total is not None and (type(total) is not int or total < 1):
+                    raise DeviceOffline("invalid GA site-log count")
+                links = payload.get("_links") if isinstance(payload, dict) else None
+                if "totalPages" not in page and (
+                        (total is None and count >= self._PAGE_SIZE)
+                        or (isinstance(links, dict) and "next" in links)):
+                    raise DeviceOffline("GA site-log pagination missing")
+            if (page.get("number", 0) != number or page.get("totalPages", 1) != pages
+                    or page.get("totalElements") != total):
+                raise DeviceOffline("inconsistent GA site-log pagination")
+            # Compare the source's row count before filtering invalid coordinates.
+            received += count
+            stations = {row["station_id"]: row for row in parse_ga_site_logs(payload)}
+            if not stations.keys() - by_station.keys():
+                raise DeviceOffline("repeated GA site-log page")
+            by_station.update(stations)
+            number += 1
+        if total is not None and received != total:
+            raise DeviceOffline("incomplete GA site-log inventory")
+        rows = [by_station[sid] for sid in sorted(by_station)]
+        self._save_cache(rows)
         with self._state_lock:
             self._stations, self._cached_at = rows, time.monotonic()
-        self._save_cache(rows)
-        return list(rows), False
+
+    def _snapshot(self) -> tuple[list[dict[str, Any]], bool, float]:
+        with self._state_lock:
+            age = time.monotonic() - self._cached_at
+            if self._stations and age < self._ttl_s:
+                return list(self._stations), False, age
+        try:
+            self._refresh.run()
+        except DeviceOffline:
+            with self._state_lock:
+                if not self._stations:
+                    raise
+        with self._state_lock:
+            if not self._stations:
+                raise DeviceOffline("GA station inventory unavailable")
+            age = time.monotonic() - self._cached_at
+            return list(self._stations), age >= self._ttl_s, age
 
     @staticmethod
     def _hotspot(row: dict[str, Any]) -> dict[str, Any]:
@@ -637,9 +707,8 @@ class GaGnssInventory(LiveDevice):
         return out
 
     def read(self) -> dict[str, Any]:
-        rows, stale = self._snapshot()
-        with self._state_lock:
-            station_id = self._query_station
+        station_id = self._query_station
+        rows, stale, age = self._snapshot()
         selected = next((row for row in rows if row.get("station_id") == station_id), None) if station_id else None
         if station_id and selected is None:
             raise DeviceOffline(f"{self.device_id}: GA station {station_id} not present in current inventory")
@@ -649,10 +718,12 @@ class GaGnssInventory(LiveDevice):
             "latitude": float(head["latitude"]), "longitude": float(head["longitude"]),
             "confidence": 0.0,
         }
-        self._seq += 1
+        with self._state_lock:
+            self._seq += 1
+            seq = self._seq
         reading = {
             "device_id": self.device_id, "model": self.model, "site": self.site,
-            "firmware": self.firmware, "seq": self._seq, "ts": self.clock.iso(),
+            "firmware": self.firmware, "seq": seq, "ts": self.clock.iso(),
             "values": values, "units": dict(self.fields), "hotspots": hotspots,
             "hotspot_count": len(hotspots), "inventory_total": len(rows),
             "stations_reporting_now": 0, "stations_degraded": 0,
@@ -670,6 +741,7 @@ class GaGnssInventory(LiveDevice):
             "attribution": "Geoscience Australia GNSS data",
             "modified": True,
             "cache_stale": stale,
+            "cache_age_s": round(age, 3),
         }
         attestation = sign_reading(reading, self.signer)
         self._last_values = dict(values)

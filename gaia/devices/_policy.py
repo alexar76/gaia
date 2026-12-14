@@ -107,6 +107,7 @@ ALLOWED_HOSTS = frozenset({
     "api.geoshake.org",
     "rss.naad-adna.pelmorex.com",
     "api.nasa.gov",
+    "ccmc.gsfc.nasa.gov",
     # P6 (commercially clear — see live_p6.py)
     "ddapi20-waterwebservices.rijkswaterstaat.nl",
     "cwms-data.usace.army.mil",

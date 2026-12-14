@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from gaia.clock import SimClock
 from gaia.devices.base import DeviceOffline
+from gaia.devices.live_p12 import VicFlood as LegacyVicFlood
 from gaia.devices.live_p12_flood import (
     P12_FLOOD_COUNT,
     VIGICRUES_MESH,
@@ -14,6 +17,52 @@ from gaia.devices.live_p12_flood import (
     register_p12_flood,
 )
 from gaia.source_policy import require_approved_source
+
+
+@pytest.fixture(params=(VigicruesFlood, LegacyVicFlood))
+def vic_device(request, tmp_path):
+    return request.param(
+        "vic-corse-01", SimClock(realtime=True),
+        territory="26", latitude=41.93, longitude=8.74, key_dir=str(tmp_path),
+    )
+
+
+def _warning(**timestamps):
+    return {
+        **timestamps,
+        "features": [{"properties": {"cdensup_1": "26", "NivInfViCr": 3}}],
+    }
+
+
+@pytest.mark.parametrize("hours", [-7, 2])
+def test_vigicrues_fractional_timestamp_out_of_window(vic_device, hours):
+    now = datetime.now(timezone.utc)
+    stamp = (now + timedelta(hours=hours)).replace(microsecond=123000)
+    with pytest.raises(DeviceOffline, match="Vigicrues observation stale"):
+        vic_device.map(_warning(
+            DtHrInfoVigiCru=stamp.isoformat(timespec="milliseconds"),
+            DateHeureCreationFichier=now.isoformat(),
+        ))
+
+
+@pytest.mark.parametrize("timestamps", [
+    {},
+    {"DtHrInfoVigiCru": "invalid"},
+    {"DtHrInfoVigiCru": float("nan")},
+])
+def test_vigicrues_warning_requires_valid_timestamp(vic_device, timestamps):
+    with pytest.raises(DeviceOffline, match="Vigicrues"):
+        vic_device.map(_warning(**timestamps))
+
+
+def test_vigicrues_timestamp_formats(vic_device):
+    now = datetime.now(timezone.utc)
+    for timestamps in (
+        {"DtHrInfoVigiCru": now.isoformat(timespec="milliseconds")},
+        {"DtHrInfoVigiCru": int(now.timestamp() * 1000)},
+        {"DateHeureCreationFichier": now.isoformat()},
+    ):
+        assert vic_device.map(_warning(**timestamps))["severity_score"] == 3.0
 
 
 def test_vigicrues_policy_commercial():

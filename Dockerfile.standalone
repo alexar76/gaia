@@ -24,7 +24,8 @@ COPY vendor/oracle-core /app/oracle-core
 COPY pyproject.toml README.md LICENSE ./
 COPY gaia ./gaia
 
-RUN pip install --no-cache-dir -e "/app/oracle-core[pqc,postgres]" -e ".[mqtt]" \
+RUN pip install --no-cache-dir --constraint /app/oracle-core/constraints.txt \
+    -e "/app/oracle-core[pqc,postgres]" -e ".[mqtt]" \
     && groupadd --system --gid 10001 gaia \
     && useradd --system --uid 10001 --gid gaia --shell /usr/sbin/nologin --home-dir /app gaia \
     && mkdir -p /data \

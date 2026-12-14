@@ -22,11 +22,12 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import math
 import re
 import threading
 import time
 import zipfile
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
@@ -84,7 +85,7 @@ class IngvQuake(LiveDevice):
     model = "GAIA-INGV (FDSN)"
     policy_id = "ingv_fdsn"
     fields = {
-        "magnitude": "Mw",
+        "magnitude": "magnitude",  # INGV reports several scales. Each event carries its MagType.
         "depth_km": "km",
         "latitude": "deg",
         "longitude": "deg",
@@ -95,26 +96,52 @@ class IngvQuake(LiveDevice):
         "Vulcanologia. Italian / regional catalog — complementary to USGS and EMSC, "
         "not a replacement. Parameters may be preliminary.)"
     )
-    url = (
-        "https://webservices.ingv.it/fdsnws/event/1/query"
-        "?limit=100&format=json&orderby=time&minmagnitude=2.0"
-    )
+    url = "https://webservices.ingv.it/fdsnws/event/1/query"
     _default_limit = 200
     timeout = 20.0
 
     def __init__(self, device_id: str, clock: SimClock, **kw: Any):
         super().__init__(device_id, clock, **kw)
         require_approved_source(self.policy_id).require_endpoint(self.url)
-        # Prefer last 7 days so empty quiet weeks still fail closed honestly.
-        end = datetime.now(timezone.utc)
+
+    def _fetch(self, url: str) -> dict[str, Any]:
+        # INGV's application.wadl lists XML and pipe-delimited text. A request
+        # for JSON silently returns QuakeML. Advance the window on every poll.
+        end = datetime.now(UTC).replace(microsecond=0)
         start = end - timedelta(days=7)
-        self.url = (
-            "https://webservices.ingv.it/fdsnws/event/1/query"
-            f"?starttime={quote(start.strftime('%Y-%m-%dT%H:%M:%S'))}"
+        query = (
+            f"{url}?starttime={quote(start.strftime('%Y-%m-%dT%H:%M:%S'))}"
             f"&endtime={quote(end.strftime('%Y-%m-%dT%H:%M:%S'))}"
-            "&minmagnitude=2.0&format=json&orderby=time&limit=100"
+            "&minmagnitude=2.0&format=text&orderby=time&limit=100"
         )
-        require_approved_source(self.policy_id).require_endpoint(self.url)
+        require_approved_source(self.policy_id).require_endpoint(query)
+        text = self._fetch_text(query, max_chars=200_000)
+        features = []
+        try:
+            for row in csv.DictReader(io.StringIO(text), delimiter="|", quoting=csv.QUOTE_NONE):
+                if row.get("EventType") != "earthquake":
+                    continue
+                try:
+                    when = datetime.fromisoformat(row.get("Time") or "")
+                except ValueError:
+                    continue
+                if when.tzinfo is None:  # FDSN event timestamps are UTC.
+                    when = when.replace(tzinfo=UTC)
+                if not start <= when <= end:
+                    continue
+                lat, lon = _num(row.get("Latitude")), _num(row.get("Longitude"))
+                mag, depth = _num(row.get("Magnitude")), _num(row.get("Depth/Km"))
+                if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                    continue
+                if mag is None or not math.isfinite(mag) or mag < 2 or depth is None or not math.isfinite(depth):
+                    continue
+                features.append({"properties": {
+                    "lat": lat, "lon": lon, "depth": depth, "mag": mag,
+                    "magType": row.get("MagType"), "place": row.get("EventLocationName"),
+                }})
+        except csv.Error as exc:
+            raise DeviceOffline(f"{self.device_id}: invalid INGV FDSN text") from exc
+        return {"features": features}
 
     def collect_hotspots(self, payload: Any, *, limit: int | None = None) -> list[dict[str, Any]]:
         features = (payload or {}).get("features") if isinstance(payload, dict) else None
@@ -152,6 +179,8 @@ class IngvQuake(LiveDevice):
             region = str(props.get("place") or props.get("flynn_region") or props.get("region") or "")[:160]
             if region:
                 item["region"] = region
+            if props.get("magType"):
+                item["magnitude_type"] = str(props["magType"])[:16]
             scored.append((float(mag), item))
         if not scored:
             raise DeviceOffline(f"{self.device_id}: INGV had no geolocated events")
@@ -169,7 +198,7 @@ class IngvQuake(LiveDevice):
             self,
             hotspots,
             numeric_keys=("magnitude", "depth_km", "latitude", "longitude"),
-            meta_keys=("region",),
+            meta_keys=("region", "magnitude_type"),
         )
 
 

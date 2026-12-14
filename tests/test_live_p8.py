@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import io
 import zipfile
+from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
-
+from gaia.attestation import verify_reading
 from gaia.clock import SimClock
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live_p8 import (
@@ -62,6 +64,62 @@ def test_ingv_map_and_hotspots(tmp_path):
     assert hotspots[0]["magnitude"] >= hotspots[1]["magnitude"]
     with pytest.raises(DeviceOffline):
         dev.map({"features": []})
+
+
+def test_ingv_fdsn_text_read_uses_rolling_utc_window(tmp_path, monkeypatch):
+    class Clock(datetime):
+        instant = datetime(2026, 12, 14, 6, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.instant.astimezone(tz)
+
+    monkeypatch.setattr("gaia.devices.live_p8.datetime", Clock)
+    dev = IngvQuake("ingv-01", SimClock(realtime=True), key_dir=str(tmp_path))
+    calls = []
+
+    def body(url, max_bytes):
+        calls.append((url, max_bytes))
+        return (
+            b"#EventID|Time|Latitude|Longitude|Depth/Km|Author|Catalog|Contributor|ContributorID|MagType|Magnitude|MagAuthor|EventLocationName|EventType\n"
+            b"1|2026-12-14T05:10:00.123000|42.2|14.5|12.3|SURVEY-INGV||||ML|2.4|--|First|earthquake\n"
+            b"2|2026-12-14T04:35:17.970000|39.52|16.39|12.4|SURVEY-INGV||||ML|4.1|--|Second|earthquake\n"
+            b"3|2026-12-07T05:59:59|39|16|4|SURVEY-INGV||||ML|5.9|--|Stale|earthquake\n"
+            b"4|2026-12-14T06:00:01|39|16|4|SURVEY-INGV||||ML|5.9|--|Future|earthquake\n"
+            b"5|2026-12-14T04:30:00|nan|16|4|SURVEY-INGV||||ML|5.9|--|Bad|earthquake\n"
+            b"6|invalid|39|16|4|SURVEY-INGV||||ML|5.9|--|Missing clock|earthquake\n",
+            "utf-8",
+        )
+
+    monkeypatch.setattr(dev, "_read_body", body)
+    result = dev.read()
+    parsed = urlsplit(calls[0][0])
+    assert calls[0][1] <= 1_000_000
+    assert parsed.hostname == "webservices.ingv.it"
+    assert parse_qs(parsed.query) == {
+        "format": ["text"], "limit": ["100"], "minmagnitude": ["2.0"], "orderby": ["time"],
+        "starttime": ["2026-12-07T06:00:00"], "endtime": ["2026-12-14T06:00:00"],
+    }
+    reading = result["reading"]
+    assert reading["hotspot_count"] == 2
+    assert reading["units"]["magnitude"] == "magnitude"
+    assert reading["values"] == {"magnitude": 4.1, "latitude": 39.52, "longitude": 16.39, "depth_km": 12.4}
+    assert reading["hotspots"][0]["region"] == "Second"
+    assert reading["hotspots"][0]["magnitude_type"] == "ML"
+    assert "INGV" in reading["attribution"]
+    assert verify_reading(reading, result["attestation"], dev.signer.public_key_b64)
+    Clock.instant += timedelta(days=8)
+    with pytest.raises(DeviceOffline):
+        dev.read()
+    assert parse_qs(urlsplit(calls[-1][0]).query)["starttime"] == ["2026-12-15T06:00:00"]
+
+
+@pytest.mark.parametrize("body", [b"", b"<q:quakeml/>", b"#EventID|Time|Latitude\n1|bad|3\n"])
+def test_ingv_does_not_attest_unusable_catalogs(tmp_path, monkeypatch, body):
+    dev = IngvQuake("ingv-01", SimClock(realtime=True), key_dir=str(tmp_path))
+    monkeypatch.setattr(dev, "_read_body", lambda url, max_bytes: (body, "utf-8"))
+    with pytest.raises(DeviceOffline):
+        dev.read()
 
 
 def test_cdip_table_map(tmp_path):
