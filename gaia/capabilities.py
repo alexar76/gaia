@@ -33,6 +33,7 @@ from typing import Any
 
 from oracle_core import Capability, OracleSpec
 
+from gaia import __version__
 from gaia.clock import SimClock
 from gaia.devices import AirQualitySim, EnergyMeterSim, SiteWeather, WeatherStationSim
 from gaia.fleet import Fleet
@@ -2278,6 +2279,6 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
                     "electricity-prices", "actuation", "satellite-imagery"],
         capabilities=caps,
         signing_key_path=os.environ.get("GAIA_SIGNING_KEY_PATH", "data/gaia_signing_key"),
-        version="0.1.0",
+        version=__version__,
         related=["aimarket-hub", "metis", "oracle-family"],
     )

@@ -202,6 +202,7 @@ _READ_CAP_BY_TYPE = {
     "LvgmcWeather": "gaia.weather.read@v1",
     "LvgmcRiver": "gaia.river.read@v1",
     "VicFlood": "gaia.flood.read@v1",
+    "VigicruesFlood": "gaia.flood.read@v1",
     "RteGrid": "gaia.grid.read@v1",
     "OpwRiver": "gaia.river.read@v1",
     "JmaAmedasWeather": "gaia.weather.read@v1",
@@ -253,7 +254,7 @@ def _read_cap_for(device: Any) -> str:
     from gaia.devices.feeder import FeederDevice
 
     if isinstance(device, FeederDevice):
-        return "gaia.adsb.read@v1" if device.kind == "adsb" else "gaia.ais.read@v1"
+        return f"gaia.{device.kind}.read@v1"
     return _READ_CAP_BY_TYPE.get(type(device).__name__, "gaia.weather.read@v1")
 
 

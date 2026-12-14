@@ -28,8 +28,7 @@ class CatalogRefresh:
         self._wait_until = 0.0
         self._retry_at = 0.0
 
-    def run(self) -> None:
-        """Wait for a complete refresh or raise DeviceOffline for the relay's fallback."""
+    def _begin(self) -> tuple[Future[str | None], float]:
         with self._lock:
             now = time.monotonic()
             if now < self._retry_at:
@@ -46,7 +45,24 @@ class CatalogRefresh:
                     self._inflight = None
                     self._retry_at = now + self.cooldown_s
                     raise DeviceOffline("catalog worker unavailable") from None
-            deadline = self._wait_until
+            return attempt, self._wait_until
+
+    def prefetch(self) -> None:
+        """Start or join a refresh without holding up startup or the fleet response."""
+        try:
+            self._begin()
+        except DeviceOffline:
+            # A normal read still observes the cooldown and the failure.
+            pass
+
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return self._inflight is not None
+
+    def run(self) -> None:
+        """Wait for a complete refresh or raise DeviceOffline for the relay's fallback."""
+        attempt, deadline = self._begin()
         try:
             error = attempt.result(timeout=max(0.0, deadline - time.monotonic()))
         except TimeoutError:

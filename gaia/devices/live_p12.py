@@ -37,6 +37,7 @@ from gaia.devices._live_base import _UA
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import LiveDevice, _env, _num
 from gaia.devices.live_p0 import geojson_centroid, signed_cluster_read
+from gaia.devices.live_p12_flood import VigicruesFlood
 from gaia.source_policy import require_approved_source
 
 log = logging.getLogger("gaia.devices.live_p12")
@@ -44,7 +45,6 @@ log = logging.getLogger("gaia.devices.live_p12")
 _SAFE_AT = re.compile(r"^[0-9]{4,8}$")
 _SAFE_LT = re.compile(r"^[a-z0-9-]{4,40}$")
 _SAFE_LV = re.compile(r"^[A-Za-z0-9]{4,16}$")
-_SAFE_VIC = re.compile(r"^[0-9]{1,4}$")
 _SAFE_IE = re.compile(r"^[0-9]{3,8}$")
 _SAFE_JMA = re.compile(r"^[0-9]{5}$")
 _SAFE_BR = re.compile(r"^[0-9]{5}$")
@@ -72,8 +72,6 @@ _LV_HYDRO_CSV = (
     "https://data.gov.lv/dati/dataset/40d80be5-0c09-47c4-80f3-fad4bec19f33/"
     "resource/de5f06e9-6f44-497d-8ec2-72a2483608e8/download/hidro_operativie_dati.csv"
 )
-_VIC_GEOJSON = "https://www.vigicrues.gouv.fr/services/InfoVigiCru.geojson"
-_VIC_TERENT = "https://www.vigicrues.gouv.fr/services/TerEntVigiCru.json"
 _RTE_URL = (
     "https://odre.opendatasoft.com/api/explore/v2.1/catalog/datasets/"
     "eco2mix-national-tr/records?where=taux_co2%20is%20not%20null"
@@ -565,87 +563,8 @@ class LvgmcRiver(LiveDevice):
         return {k: v for k, v in self.map(_csv_rows(text)).items() if v is not None}
 
 
-class VicFlood(LiveDevice):
-    """Vigicrues VIC flood WARNING — Etalab OL 2.0. Not Hub'Eau. Empty ≠ all-clear."""
-
-    model = "GAIA-FLOOD (Vigicrues)"
-    policy_id = "vigicrues_fr"
-    fields = {
-        "severity_score": "score",
-        "latitude": "deg",
-        "longitude": "deg",
-    }
-    source = (
-        "Vigicrues VIC InfoVigiCru.geojson · Etalab Licence Ouverte 2.0. "
-        "Flood WARNING product, not Hub'Eau gauges, not observations.json. "
-        "Niveau 1 (green) is not sold as all-clear — empty / green → offline."
-    )
-    timeout = 25.0
-
-    def __init__(
-        self, device_id: str, clock: SimClock, *, territory: str,
-        latitude: float, longitude: float, **kw: Any,
-    ):
-        super().__init__(device_id, clock, **kw)
-        code = (territory or "").strip()
-        if not _SAFE_VIC.fullmatch(code):
-            raise ValueError(f"invalid VIC territory: {territory!r}")
-        self.territory = code
-        self.latitude = float(latitude)
-        self.longitude = float(longitude)
-        self.url = _VIC_GEOJSON
-        policy = require_approved_source(self.policy_id)
-        policy.require_endpoint(self.url)
-        policy.require_endpoint(_VIC_TERENT)
-
-    def map(self, payload: Any) -> dict[str, float | None]:
-        from gaia.devices.live_p12_flood import _require_fresh_vic
-
-        if not isinstance(payload, dict):
-            raise DeviceOffline(f"{self.device_id}: Vigicrues empty")
-        _require_fresh_vic(self.device_id, payload)
-        features = payload.get("features")
-        if not isinstance(features, list) or not features:
-            raise DeviceOffline(f"{self.device_id}: Vigicrues GeoJSON empty (not all-clear)")
-        best_level = 0
-        best_lat, best_lon = self.latitude, self.longitude
-        found = False
-        for feat in features:
-            if not isinstance(feat, dict):
-                continue
-            props = feat.get("properties") if isinstance(feat.get("properties"), dict) else {}
-            parent = str(props.get("cdensup_1") or props.get("CdEntVigiCru") or "")
-            if parent != self.territory:
-                continue
-            found = True
-            level = _num(props.get("NivInfViCr") or props.get("NivSituVigiCru"))
-            if level is None:
-                continue
-            if level >= best_level:
-                best_level = int(level)
-                centroid = _geom_centroid(feat.get("geometry"))
-                if centroid:
-                    best_lat, best_lon = centroid
-        if not found:
-            raise DeviceOffline(f"{self.device_id}: Vigicrues no tronçon for territory {self.territory}")
-        if best_level < 2:
-            raise DeviceOffline(
-                f"{self.device_id}: Vigicrues no warning on territory {self.territory} "
-                "(green/empty is not all-clear)"
-            )
-        return {
-            "severity_score": float(best_level),
-            "latitude": best_lat,
-            "longitude": best_lon,
-        }
-
-    def sample(self) -> dict[str, float]:
-        text = _cached(self.url, lambda: self._fetch_text(self.url, max_chars=4_000_000))
-        try:
-            payload = json.loads(text)
-        except ValueError as exc:
-            raise DeviceOffline(f"{self.device_id}: Vigicrues GeoJSON malformed") from exc
-        return {k: v for k, v in self.map(payload).items() if v is not None}
+class VicFlood(VigicruesFlood):
+    """Compatibility name for the shared warning-only adapter."""
 
 
 class RteGrid(LiveDevice):

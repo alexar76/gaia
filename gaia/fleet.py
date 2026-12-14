@@ -87,6 +87,11 @@ class Fleet:
                 "online": not offline,
                 "readings_recorded": len(self._history.get(d.device_id, ())),
             })
+            # Optional, short-lived advice for pollers. Registration and fault
+            # state are independent of whether there is a reading to buy.
+            pause = getattr(d, "read_pause", None)
+            if pause is not None and (hint := pause()):
+                out[-1]["read_pause"] = hint
         return {"devices": out, "count": len(out)}
 
 

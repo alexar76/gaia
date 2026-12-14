@@ -720,12 +720,16 @@ def test_cybernews_fails_closed_when_only_historical(monkeypatch, tmp_path):
 
 def test_feeder_ingest_and_sample(tmp_path):
     from gaia.devices.feeder import FeederDevice, FeederStore, ingest
+    from gaia.fleet import Fleet
 
     store = FeederStore()
     clock = SimClock()
     dev = FeederDevice(
         "feeder-adsb-01", clock, kind="adsb", store=store, key_dir=tmp_path
     )
+    fleet = Fleet()
+    fleet.add(dev)
+    assert fleet.status()["devices"][0]["read_pause"]["reason"] == "no_fresh_ingest"
     with pytest.raises(DeviceOffline):
         dev.sample()
     ingest(
@@ -737,6 +741,9 @@ def test_feeder_ingest_and_sample(tmp_path):
     assert v["latitude"] == pytest.approx(40.7)
     assert v["altitude_m"] == pytest.approx(3000.0)
     assert "edge feeder" in (dev.source or "")
+    assert "read_pause" not in fleet.status()["devices"][0]
+    store.put(dev.device_id, v, observed_at=1)
+    assert fleet.status()["devices"][0]["read_pause"]["reason"] == "no_fresh_ingest"
 
 
 def test_open_meteo_marine(monkeypatch, tmp_path):

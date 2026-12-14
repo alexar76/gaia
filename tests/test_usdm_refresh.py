@@ -30,6 +30,29 @@ def test_unavailable_usdm_stops_early_and_cools_down(usdm, monkeypatch):
     assert len(attempted) == 3
 
 
+def test_cold_start_advises_pollers_only_during_first_load(usdm, monkeypatch):
+    entered, finish = threading.Event(), threading.Event()
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        entered.set()
+        assert finish.wait(2)
+        return [{"mapDate": "2026-12-08", "d2": 25}]
+
+    monkeypatch.setattr(usdm, "_fetch", fetch)
+    assert usdm.read_pause() is None
+    try:
+        usdm.prime_catalog()
+        assert entered.wait(1)
+        usdm.prime_catalog()
+        assert usdm.read_pause()["reason"] == "catalog_warming"
+    finally:
+        finish.set()
+    assert usdm.read()["reading"]["states_reporting"] == len(_US_STATE_CENTROIDS)
+    assert len(calls) == len(_US_STATE_CENTROIDS) and usdm.read_pause() is None
+
+
 def test_slow_catalog_keeps_one_worker_and_reuses_weekly_map(usdm, monkeypatch):
     entered, finish = threading.Event(), threading.Event()
     calls = []

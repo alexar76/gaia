@@ -445,6 +445,14 @@ class UsDroughtMonitor(LiveDevice):
         self._states: list[dict[str, Any]] = []
         self._refresh = CatalogRefresh(self._refresh_catalog, timeout_s=8.0, cooldown_s=60.0)
 
+    def prime_catalog(self) -> None:
+        self._refresh.prefetch()
+
+    def read_pause(self) -> dict[str, Any] | None:
+        if self._refresh.running and not self._states:
+            return {"reason": "catalog_warming", "until": time.time() + 30}
+        return None
+
     def _fetch_states(self) -> list[dict[str, Any]]:
         # Latest published Thursday map: request a two-week window ending today.
         from datetime import date, timedelta

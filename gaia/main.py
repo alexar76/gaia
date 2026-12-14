@@ -32,6 +32,13 @@ if os.environ.get("GAIA_CONSUMPTION_SAMPLER", "1").strip().lower() not in ("0", 
     _start_consumption_sampler()
 
 
+# Only in the serving process. The workers share the normal read deadline,
+# cooldown and source validation. No registry request waits on remote I/O.
+for device in app.state.runtime.fleet.devices():
+    if prime := getattr(device, "prime_catalog", None):
+        prime()
+
+
 def main() -> None:
     import uvicorn
 

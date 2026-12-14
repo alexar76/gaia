@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from oracle_core.signing import Signer
 
+from gaia import __version__
 from gaia.app import build_app
 from gaia.capabilities import GatewayRuntime
 from gaia.middleware import bound_response_canonical
@@ -38,6 +39,7 @@ def test_well_known_and_signed_manifest(client):
     assert wk["protocol_version"] == "v2"
     assert wk["capabilities_count"] == 6
     man = client.get("/ai-market/v2/manifest").json()
+    assert man["release_version"] == wk["hub_version"] == client.get("/health").json()["version"] == __version__
     proto = client.app.state.protocol
     assert proto.signer.verify_manifest_signature(man)
 
@@ -113,6 +115,25 @@ def test_wot_export_and_reimport_roundtrip(client):
 
     directory = client.get("/wot").json()
     assert directory["count"] == 4
+
+
+def test_wot_vic_and_iot_forms_use_their_own_capability_and_price(rt, tmp_path, monkeypatch):
+    from gaia.devices.feeder import FeederDevice
+    from gaia.devices.live_p12_flood import VigicruesFlood
+
+    monkeypatch.setenv("GAIA_SIGNING_KEY_PATH", str(tmp_path / "gw.key"))
+    rt.fleet.add(VigicruesFlood("vic-meuse-01", rt.clock, territory="2", latitude=49,
+                                longitude=6, key_dir=tmp_path))
+    rt.fleet.add(FeederDevice("feeder-iot-01", rt.clock, kind="iot", key_dir=tmp_path))
+    with TestClient(build_app(rt, public_url="http://gaia.test")) as client:
+        tools = {t["capability_id"]: t for t in client.get("/ai-market/v2/manifest").json()["tools"]}
+        for did, cap in [("vic-meuse-01", "gaia.flood.read@v1"), ("feeder-iot-01", "gaia.iot.read@v1")]:
+            td = client.get("/wot/" + did).json()
+            assert td["properties"]
+            for prop in td["properties"].values():
+                form = prop["forms"][0]
+                assert form["aimarket:capability_id"] == cap
+                assert form["aimarket:price_per_call_usd"] == tools[cap]["price_per_call_usd"]
 
 
 def test_wot_forms_carry_the_catalogue_price_and_point_at_gaia_without_a_gate(client):

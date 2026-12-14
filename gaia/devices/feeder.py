@@ -147,6 +147,11 @@ class FeederDevice(LiveDevice):
         expires_at = observed_at + self.max_age_s
         return expires_at if observed_at <= time.time() < expires_at else None
 
+    def read_pause(self) -> dict[str, Any] | None:
+        if self.available_until() is None:
+            return {"reason": "no_fresh_ingest", "until": time.time() + 60}
+        return None
+
     def sample(self) -> dict[str, float]:
         rec = self._store.get(self.device_id)
         if not rec:
