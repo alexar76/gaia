@@ -19,7 +19,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
+import time
 import zlib
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from typing import Any
 
 import httpx
@@ -203,6 +208,75 @@ def _lat_lon(lat_s: str, lon_s: str, *, default_lat: float, default_lon: float) 
     return lat, lon
 
 
+# Bound the complete network wait, including DNS, redirects rejected by the
+# policy, and a peer trickling bytes. Never put signing or device mutation
+# on the detachable thread. An expired request still occupies its slot
+# until the transport actually closes.
+_deadline: ContextVar[float | None] = ContextVar("gaia_fetch_deadline", default=None)
+_io_slots = threading.BoundedSemaphore(32)
+_batch_slots = threading.BoundedSemaphore(4)
+
+
+@contextmanager
+def source_budget(seconds: float = 6.0):
+    previous = _deadline.get()
+    end = time.monotonic() + seconds
+    token = _deadline.set(min(previous, end) if previous is not None else end)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+def bounded_fetch(fetch, *args):
+    """Wait only for the remaining budget. Only pass isolated, read-only I/O."""
+    end = _deadline.get()
+    if end is None:
+        return fetch(*args)
+    if time.monotonic() >= end:
+        raise DeviceOffline("upstream read deadline exceeded")
+    if not _io_slots.acquire(blocking=False):
+        raise DeviceOffline("upstream fetch capacity reached")
+    future = Future()
+    context = copy_context()
+
+    def worker():
+        try:
+            future.set_result(context.run(fetch, *args))
+        except BaseException as exc:
+            future.set_exception(exc)
+        finally:
+            _io_slots.release()
+
+    try:
+        threading.Thread(target=worker, daemon=True, name="gaia-source-http").start()
+    except RuntimeError:
+        _io_slots.release()
+        raise DeviceOffline("upstream worker unavailable") from None
+    try:
+        return future.result(timeout=max(0.0, end - time.monotonic()))
+    except TimeoutError:
+        raise DeviceOffline("upstream read deadline exceeded") from None
+
+
+def independent_pages(fetch, items):
+    """Small, ordered batches of independent public GETs with one deadline.
+
+    Keep pagination within each query serial. Joining the coordinators here
+    guarantees no device query state survives the caller's query gate.
+    """
+    if len(items) == 1:
+        return [fetch(items[0])]
+    if not _batch_slots.acquire(blocking=False):
+        raise DeviceOffline("upstream batch capacity reached")
+    try:
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="gaia-pages") as pool:
+            jobs = [pool.submit(copy_context().run, fetch, item) for item in items]
+            return [job.result() for job in jobs]
+    finally:
+        _batch_slots.release()
+
+
 class LiveDevice(VirtualDevice):
     """A VirtualDevice backed by a real HTTP API instead of a simulator."""
 
@@ -217,10 +291,18 @@ class LiveDevice(VirtualDevice):
 
     def _read_body(self, url: str, max_bytes: int) -> tuple[bytes, str]:
         headers = {"User-Agent": _UA, "Accept-Encoding": "identity", **(self.headers or {})}
+        return bounded_fetch(self._download, _assert_url_allowed(url), headers, max_bytes)
+
+    def _download(self, url: str, headers: dict[str, str], max_bytes: int) -> tuple[bytes, str]:
         body = bytearray()
+        end = _deadline.get()
+        remaining = self.timeout if end is None else min(self.timeout, end - time.monotonic())
+        if remaining <= 0:
+            raise DeviceOffline("upstream read deadline exceeded")
+        timeout = httpx.Timeout(remaining, connect=min(2.0, remaining)) if end else self.timeout
         try:
-            with httpx.stream("GET", _assert_url_allowed(url), headers=headers,
-                              timeout=self.timeout, follow_redirects=False) as response:
+            with httpx.stream("GET", url, headers=headers,
+                              timeout=timeout, follow_redirects=False) as response:
                 if response.status_code != 200:
                     raise DeviceOffline(f"{self.device_id}: upstream HTTP {response.status_code}")
                 encoding = response.headers.get("content-encoding", "identity").strip().lower()
@@ -231,6 +313,8 @@ class LiveDevice(VirtualDevice):
                 chunks = response.iter_raw(64 * 1024) if inflater else response.iter_bytes(64 * 1024)
                 wire_bytes = 0
                 for chunk in chunks:
+                    if end is not None and time.monotonic() >= end:
+                        raise DeviceOffline("upstream read deadline exceeded")
                     remaining = max_bytes - len(body)
                     if inflater:
                         wire_bytes += len(chunk)

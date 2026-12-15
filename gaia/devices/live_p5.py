@@ -443,12 +443,18 @@ class UsDroughtMonitor(LiveDevice):
         self._cache_lock = threading.Lock()
         self._cached_at = 0.0
         self._states: list[dict[str, Any]] = []
-        self._refresh = CatalogRefresh(self._refresh_catalog, timeout_s=8.0, cooldown_s=60.0)
+        self._primed = False
+        self._refresh = CatalogRefresh(self._refresh_catalog, timeout_s=3.0, cooldown_s=60.0)
 
     def prime_catalog(self) -> None:
+        self._primed = True
         self._refresh.prefetch()
 
     def read_pause(self) -> dict[str, Any] | None:
+        # A failed startup refresh must be retried after cooldown even
+        # when the next paid read is minutes away. Refresh ahead of expiry.
+        if self._primed and (not self._states or time.monotonic() - self._cached_at >= 3300):
+            self._refresh.prefetch()
         if self._refresh.running and not self._states:
             return {"reason": "catalog_warming", "until": time.time() + 30}
         return None
@@ -499,7 +505,7 @@ class UsDroughtMonitor(LiveDevice):
     def _refresh_catalog(self) -> None:
         # A previous worker may have finished between the cache check and run().
         with self._cache_lock:
-            if self._states and time.monotonic() - self._cached_at < 3600:
+            if self._states and time.monotonic() - self._cached_at < 3300:
                 return
         rows = self._fetch_states()
         with self._cache_lock:

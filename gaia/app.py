@@ -259,7 +259,7 @@ def _read_cap_for(device: Any) -> str:
 
 
 def build_app(runtime: GatewayRuntime | None = None,
-              public_url: str | None = None) -> FastAPI:
+              public_url: str | None = None, *, call_log=None) -> FastAPI:
     runtime = runtime or GatewayRuntime(
         key_dir=os.environ.get("GAIA_KEY_DIR", "data/devices"),
         tick_s=float(os.environ.get("GAIA_TICK_S", "60")),
@@ -573,7 +573,7 @@ def build_app(runtime: GatewayRuntime | None = None,
     # docker-compose.everything.yml) already pass a real allowlist, so this only bites a
     # bare `python -m gaia`, where the answer is to name the origin you actually serve.
     # Server-to-server callers (ATLAS, the hub) never send Origin and are unaffected.
-    app = create_app(spec, cors_origins=os.environ.get("GAIA_CORS_ORIGINS", ""), extra=extra)
+    app = create_app(spec, call_log=call_log, cors_origins=os.environ.get("GAIA_CORS_ORIGINS", ""), extra=extra)
     # Sign invoke responses with the gateway key (hub supply-security handshake).
     app.add_middleware(ProviderSignatureMiddleware, signer=app.state.protocol.signer)
     if getattr(runtime, "actuation", None) is not None:

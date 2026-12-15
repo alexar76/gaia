@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from gaia.clock import SimClock
+from gaia.devices._live_base import independent_pages
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import LiveDevice, _env, _num
 from gaia.devices.live_p0 import signed_cluster_read
@@ -67,13 +68,15 @@ class AutobahnRoadWarnings(LiveDevice):
         now = datetime.now(UTC)
         rows: list[dict[str, Any]] = []
         seen: set[str] = set()
-        for road in _ROADS:
-            if not _SAFE_ROAD.fullmatch(road):
-                continue
+
+        def fetch(road):
             try:
-                payload = self._fetch(f"{_BASE}/{road}/services/warning")
+                return self._fetch(f"{_BASE}/{road}/services/warning")
             except DeviceOffline:
-                continue
+                return None
+
+        roads = [r for r in _ROADS if _SAFE_ROAD.fullmatch(r)]
+        for road, payload in zip(roads, independent_pages(fetch, roads)):
             warnings = payload.get("warning") if isinstance(payload, dict) else None
             if not isinstance(warnings, list):
                 continue

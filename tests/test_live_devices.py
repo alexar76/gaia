@@ -5,6 +5,8 @@ Tests use canned HTTP responses for both ordinary and streaming GETs.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import httpx
 import pytest
 
@@ -370,8 +372,10 @@ latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,confidence,
 """
 
 SAFECAST = [
-    {"id": 1, "value": 42.0, "unit": "cpm", "latitude": 37.41, "longitude": 141.02},
-    {"id": 2, "value": 88.5, "unit": "cpm", "latitude": 37.42, "longitude": 141.03},
+    {"id": 1, "value": 42.0, "unit": "cpm",
+     "captured_at": datetime.now(timezone.utc).isoformat(), "latitude": 37.41, "longitude": 141.02},
+    {"id": 2, "value": 88.5, "unit": "cpm",
+     "captured_at": datetime.now(timezone.utc).isoformat(), "latitude": 37.42, "longitude": 141.03},
     # The real feed mixes units in the same value field — these must be dropped,
     # never sold as CPM (status=28.1 is a device temperature, 999 is °C-ish junk).
     {"id": 3, "value": 999.0, "unit": "celcius", "latitude": 37.43, "longitude": 141.04},
@@ -571,7 +575,8 @@ def test_safecast_archive_omits_captured_after(tmp_path):
     from gaia.devices.live_open import SafecastRadiation
 
     dev = SafecastRadiation(
-        "safecast-melbourne", SimClock(), key_dir=tmp_path, max_age_days=0
+        "safecast-melbourne", SimClock(), key_dir=tmp_path, max_age_days=0,
+        latitude=-37.8136, longitude=144.9631,
     )
     url = dev._safecast_url(1)
     assert "captured_after=" not in url
@@ -609,7 +614,8 @@ def test_safecast_archive_drains_more_pages(monkeypatch, tmp_path):
 
     stub_get(monkeypatch, fake_get)
     dev = SafecastRadiation(
-        "safecast-melbourne", SimClock(), key_dir=tmp_path, max_age_days=0
+        "safecast-melbourne", SimClock(), key_dir=tmp_path, max_age_days=0,
+        latitude=-37.8136, longitude=144.9631,
     )
     out = dev.read()
     assert calls["n"] == 9  # 8 full pages + 1 empty

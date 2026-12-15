@@ -130,7 +130,9 @@ class VirtualDevice:
 
     def read(self) -> dict[str, Any]:
         """One attested reading: values + device metadata + device signature."""
-        honest = self.sample()
+        return self._attest_sample(self.sample(), self.clock.iso())
+
+    def _attest_sample(self, honest: dict[str, float], fetched_at: str) -> dict[str, Any]:
         if self.requires_values and not (set(honest) - self._NON_OBSERVATION_FIELDS):
             raise DeviceOffline(f"{self.device_id}: upstream answered with no values")
         values = {k: round(v, 4) for k, v in self._faulted(honest).items()}
@@ -141,7 +143,7 @@ class VirtualDevice:
             "site": self.site,
             "firmware": self.firmware,
             "seq": self._seq,
-            "ts": self.clock.iso(),
+            "ts": fetched_at,
             "values": values,
             "units": dict(self.fields),
         }

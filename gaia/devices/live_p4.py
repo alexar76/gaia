@@ -20,6 +20,7 @@ from urllib.parse import quote, urljoin
 import httpx
 
 from gaia.clock import SimClock
+from gaia.devices._live_base import independent_pages
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import LiveDevice, _env, _num
 from gaia.devices.live_p0 import signed_cluster_read
@@ -416,8 +417,8 @@ class UsgsWaterQuality(LiveDevice):
             else ((west, south, 180.0, north), (-180.0, south, east, north))
         )
         by_station: dict[str, dict[str, Any]] = {}
+        queries = []
         for code in self._query_codes:
-            field = self._field_by_code[code]
             for query_west, query_south, query_east, query_north in bounds:
                 bbox_text = (
                     f"{query_west:.6f},{query_south:.6f},"
@@ -428,47 +429,51 @@ class UsgsWaterQuality(LiveDevice):
                     "latest-continuous/items?f=json"
                     f"&bbox={bbox_text}&parameter_code={code}&limit={self._query_limit}"
                 )
-                for feature in self._ogc_features(url):
-                    if not isinstance(feature, dict):
-                        continue
-                    props = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
-                    value = _num(props.get("value"))
-                    observed = str(props.get("time") or "")
-                    station_id = str(props.get("monitoring_location_id") or "").removeprefix("USGS-")
-                    geom = feature.get("geometry") if isinstance(feature.get("geometry"), dict) else {}
-                    coords = geom.get("coordinates") if isinstance(geom, dict) else None
-                    if (value is None or not self._observation_is_fresh(observed)
-                            or not station_id or not isinstance(coords, list) or len(coords) < 2):
-                        continue
-                    lon, lat = _num(coords[0]), _num(coords[1])
-                    if lat is None or lon is None:
-                        continue
-                    row = by_station.setdefault(station_id, {
-                        "station_id": station_id,
-                        "name": str(props.get("monitoring_location_name") or station_id),
-                        "latitude": float(lat), "longitude": float(lon),
+                queries.append((code, url))
+        pages = independent_pages(self._ogc_features, [url for _, url in queries])
+        for (code, _), features in zip(queries, pages):
+            field = self._field_by_code[code]
+            for feature in features:
+                if not isinstance(feature, dict):
+                    continue
+                props = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
+                value = _num(props.get("value"))
+                observed = str(props.get("time") or "")
+                station_id = str(props.get("monitoring_location_id") or "").removeprefix("USGS-")
+                geom = feature.get("geometry") if isinstance(feature.get("geometry"), dict) else {}
+                coords = geom.get("coordinates") if isinstance(geom, dict) else None
+                if (value is None or not self._observation_is_fresh(observed)
+                        or not station_id or not isinstance(coords, list) or len(coords) < 2):
+                    continue
+                lon, lat = _num(coords[0]), _num(coords[1])
+                if lat is None or lon is None:
+                    continue
+                row = by_station.setdefault(station_id, {
+                    "station_id": station_id,
+                    "name": str(props.get("monitoring_location_name") or station_id),
+                    "latitude": float(lat), "longitude": float(lon),
+                    "observed_at": observed,
+                    "site_type": str(props.get("site_type") or ""),
+                    "state_name": str(props.get("state_name") or ""),
+                    "hydrologic_unit_code": str(props.get("hydrologic_unit_code") or ""),
+                    "observation_metadata": {},
+                })
+                previous_time = str(row.get(f"{field}_observed_at") or "")
+                if observed >= previous_time:
+                    approval_status = str(props.get("approval_status") or "").strip().title()
+                    qualifier = str(props.get("qualifier") or "").strip()
+                    row[field] = float(value)
+                    row[f"{field}_observed_at"] = observed
+                    row["observation_metadata"][field] = {
+                        "parameter_code": code,
                         "observed_at": observed,
-                        "site_type": str(props.get("site_type") or ""),
-                        "state_name": str(props.get("state_name") or ""),
-                        "hydrologic_unit_code": str(props.get("hydrologic_unit_code") or ""),
-                        "observation_metadata": {},
-                    })
-                    previous_time = str(row.get(f"{field}_observed_at") or "")
-                    if observed >= previous_time:
-                        approval_status = str(props.get("approval_status") or "").strip().title()
-                        qualifier = str(props.get("qualifier") or "").strip()
-                        row[field] = float(value)
-                        row[f"{field}_observed_at"] = observed
-                        row["observation_metadata"][field] = {
-                            "parameter_code": code,
-                            "observed_at": observed,
-                            "approval_status": approval_status,
-                            "qualifier": qualifier,
-                            "unit_of_measure": str(props.get("unit_of_measure") or ""),
-                            "time_series_id": str(props.get("time_series_id") or ""),
-                        }
-                    if observed > str(row.get("observed_at") or ""):
-                        row["observed_at"] = observed
+                        "approval_status": approval_status,
+                        "qualifier": qualifier,
+                        "unit_of_measure": str(props.get("unit_of_measure") or ""),
+                        "time_series_id": str(props.get("time_series_id") or ""),
+                    }
+                if observed > str(row.get("observed_at") or ""):
+                    row["observed_at"] = observed
         rows = []
         required_fields = {self._field_by_code[code] for code in self._query_codes}
         for row in by_station.values():
@@ -516,39 +521,46 @@ class UsgsWaterQuality(LiveDevice):
         if any(not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", station_id) for station_id in unique):
             raise DeviceOffline(f"{self.device_id}: invalid USGS registry station id")
         registry: dict[str, dict[str, Any]] = {}
-        for offset in range(0, len(unique), 100):
-            batch = unique[offset:offset + 100]
+
+        def fetch(batch):
             cql = "id IN (" + ",".join(f"'USGS-{station_id}'" for station_id in batch) + ")"
             url = (
                 "https://api.waterdata.usgs.gov/ogcapi/v0/collections/"
                 "monitoring-locations/items?f=json&filter-lang=cql2-text"
                 f"&filter={quote(cql, safe='')}&limit=1000"
             )
-            for feature in self._ogc_features(url):
-                props = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
-                registry_id = str(feature.get("id") or props.get("id") or "")
-                station_id = registry_id.removeprefix("USGS-")
-                if station_id not in batch:
-                    continue
-                geom = feature.get("geometry") if isinstance(feature.get("geometry"), dict) else {}
-                coords = geom.get("coordinates") if isinstance(geom, dict) else None
-                coordinates: dict[str, float] = {}
-                if isinstance(coords, list) and len(coords) >= 2:
-                    lon, lat = _num(coords[0]), _num(coords[1])
-                    if lon is not None and lat is not None:
-                        coordinates = {"latitude": float(lat), "longitude": float(lon)}
-                registry[station_id] = {
-                    "registry_id": registry_id,
-                    "name": str(props.get("monitoring_location_name") or station_id),
-                    "agency_code": str(props.get("agency_code") or "USGS"),
-                    "site_type": str(props.get("site_type") or ""),
-                    "state_name": str(props.get("state_name") or ""),
-                    "county_name": str(props.get("county_name") or ""),
-                    "country_name": str(props.get("country_name") or ""),
-                    "hydrologic_unit_code": str(props.get("hydrologic_unit_code") or ""),
-                    "registry_revision_modified": str(props.get("revision_modified") or ""),
-                    **coordinates,
-                }
+            return self._ogc_features(url)
+
+        # Bound both concurrent upstream requests and retained response
+        # bodies. Registration stays all-or-nothing for the complete bbox.
+        for offset in range(0, len(unique), 300):
+            batches = [unique[i:i + 100] for i in range(offset, min(offset + 300, len(unique)), 100)]
+            for batch, features in zip(batches, independent_pages(fetch, batches)):
+                for feature in features:
+                    props = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
+                    registry_id = str(feature.get("id") or props.get("id") or "")
+                    station_id = registry_id.removeprefix("USGS-")
+                    if station_id not in batch:
+                        continue
+                    geom = feature.get("geometry") if isinstance(feature.get("geometry"), dict) else {}
+                    coords = geom.get("coordinates") if isinstance(geom, dict) else None
+                    coordinates: dict[str, float] = {}
+                    if isinstance(coords, list) and len(coords) >= 2:
+                        lon, lat = _num(coords[0]), _num(coords[1])
+                        if lon is not None and lat is not None:
+                            coordinates = {"latitude": float(lat), "longitude": float(lon)}
+                    registry[station_id] = {
+                        "registry_id": registry_id,
+                        "name": str(props.get("monitoring_location_name") or station_id),
+                        "agency_code": str(props.get("agency_code") or "USGS"),
+                        "site_type": str(props.get("site_type") or ""),
+                        "state_name": str(props.get("state_name") or ""),
+                        "county_name": str(props.get("county_name") or ""),
+                        "country_name": str(props.get("country_name") or ""),
+                        "hydrologic_unit_code": str(props.get("hydrologic_unit_code") or ""),
+                        "registry_revision_modified": str(props.get("revision_modified") or ""),
+                        **coordinates,
+                    }
         return registry
 
     def map(self, payload: Any) -> dict[str, float | None]:

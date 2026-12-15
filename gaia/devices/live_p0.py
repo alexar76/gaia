@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from gaia.clock import SimClock
+from gaia.devices._catalog_refresh import CatalogRefresh
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import (
     LiveDevice,
@@ -1040,6 +1041,9 @@ class ArgoFloat(LiveDevice):
         self._cache_path = Path(cache_path) if cache_path else None
         self._directory_meta: dict[str, Any] = {}
         self._load_disk_cache()
+        self._refresh = CatalogRefresh(self._refresh_directory, timeout_s=3.0)
+        self._cache_activation = None
+        self._primed = False
 
     @staticmethod
     def _validate_wmo(raw: Any) -> str:
@@ -1321,30 +1325,52 @@ class ArgoFloat(LiveDevice):
             except OSError:
                 pass
 
-    def _directory_snapshot(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _directory_due(self) -> bool:
         with self._state_lock:
-            if (
-                self._directory is not None
-                and time.monotonic() - self._directory_cached_at < self._directory_ttl_s
-            ):
-                return list(self._directory), dict(self._directory_meta)
-            stale_rows = list(self._directory or [])
-            stale_meta = dict(self._directory_meta)
-        try:
-            payload = self._fetch_bytes(self._DIRECTORY_URL, max_bytes=self._MAX_INDEX_BYTES)
-            rows, meta = self.parse_gdac_index(payload)
-        except DeviceOffline:
-            if stale_rows:
-                stale_meta["stale"] = True
-                return stale_rows, stale_meta
-            raise
+            lead = min(300.0, self._directory_ttl_s * 0.2)
+            age = time.monotonic() - self._directory_cached_at
+            return self._directory is None or age >= self._directory_ttl_s - lead
+
+    def prime_catalog(self, *, activation=None) -> CatalogRefresh:
+        self._cache_activation = activation
+        self._primed = True
+        self.read_pause()
+        return self._refresh
+
+    def read_pause(self) -> None:
+        if self._primed and self._directory_due():
+            self._refresh.prefetch()
+
+    def _refresh_directory(self) -> None:
+        # Parsing millions of gzip rows can outlast the entire HTTP budget.
+        # Keep both stages off the request path and independent of _query_wmo.
+        if not self._directory_due():
+            return
+        payload = self._fetch_bytes(self._DIRECTORY_URL, max_bytes=self._MAX_INDEX_BYTES)
+        rows, meta = self.parse_gdac_index(payload)
         with self._state_lock:
             self._directory = rows
             self._directory_by_wmo = {str(row["wmo"]): row for row in rows}
             self._directory_meta = meta
             self._directory_cached_at = time.monotonic()
-        self._save_disk_cache(rows, meta)
-        return list(rows), dict(meta)
+        if self._cache_activation is None or self._cache_activation.is_set():
+            self._save_disk_cache(rows, meta)
+
+    def _directory_snapshot(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        if self._directory_due():
+            with self._state_lock:
+                cold = self._directory is None
+            if cold:
+                self._refresh.run()
+            else:
+                self._refresh.prefetch()
+        with self._state_lock:
+            if not self._directory:
+                raise DeviceOffline("Argo directory unavailable")
+            meta = dict(self._directory_meta)
+            if time.monotonic() - self._directory_cached_at >= self._directory_ttl_s:
+                meta["stale"] = True
+            return list(self._directory), meta
 
     def _sign(self, values: dict[str, float], **extra: Any) -> dict[str, Any]:
         from gaia.attestation import sign_reading

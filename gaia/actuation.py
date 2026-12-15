@@ -296,7 +296,7 @@ class ActuationController:
 
     def __init__(self, fleet: Any, clock: Any, specs: list[ActuatorSpec], *,
                  journal_path: str | Path | None = None, kill_file: str | Path | None = None,
-                 lease_path: str | Path | None = None,
+                 lease_path: str | Path | None = None, defer_leases: bool = False,
                  plausibility: PlausibilityVerifier | None = None):
         self.fleet = fleet
         self.clock = clock
@@ -311,7 +311,13 @@ class ActuationController:
         self._lease_lock = threading.Lock()
         self._recent: dict[str, dict[str, Any]] = {}
         self.plausibility = plausibility or PlausibilityVerifier(fleet)
-        self._leases: dict[str, Lease] = self._load_leases()
+        self._leases: dict[str, Lease] = {}
+        if not defer_leases:
+            self.restore_leases()
+
+    def restore_leases(self) -> None:
+        """Only the volume owner may load leases and arm timers."""
+        self._leases = self._load_leases()
         for lease in self._leases.values():
             # The timers died with the old process; the plug's own off-timer did not,
             # but the GAIA-side backstop is re-armed for what is left of the paid time.
@@ -889,13 +895,15 @@ def build_ocpp_central(specs: list[ActuatorSpec]):
     return OcppCentral(points)
 
 
-def build_controller(fleet: Any, clock: Any, *, key_dir: str) -> ActuationController | None:
+def build_controller(fleet: Any, clock: Any, *, key_dir: str, standby: bool = False) -> ActuationController | None:
     """Register the operator's plugs and return the controller, or None when off."""
     if not actuation_enabled():
         return None
     from gaia.devices.plug import MqttLink, ShellyPlug, SmartPlugSim, TasmotaPlug
 
     specs = load_specs()
+    if standby and any(s.kind != "sim-plug" for s in specs):
+        raise RuntimeError("live actuator connections require exclusive startup")
     link: MqttLink | None = None
     ha_client = None
     central = build_ocpp_central(specs)
@@ -945,7 +953,7 @@ def build_controller(fleet: Any, clock: Any, *, key_dir: str) -> ActuationContro
     controller = ActuationController(fleet, clock, registered,
                                      journal_path=data_dir / "actuation.jsonl",
                                      kill_file=data_dir / "ACTUATION_KILL",
-                                     lease_path=data_dir / "actuation-leases.json")
+                                     lease_path=data_dir / "actuation-leases.json", defer_leases=standby)
     # The app mounts wss://…/ocpp/<charge point id> only when this is set (gaia/app.py).
     controller.ocpp_central = central
     return controller

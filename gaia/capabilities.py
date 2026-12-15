@@ -26,6 +26,7 @@ priced capabilities plus a free fleet status:
 
 from __future__ import annotations
 
+import asyncio
 import math
 import os
 from collections.abc import Callable
@@ -52,6 +53,7 @@ class GatewayRuntime:
         start_epoch: float = 1_767_225_600.0,
         tick_s: float = 60.0,
         autotick: bool = True,
+        before_state: Callable[[Fleet], asyncio.Event | None] | None = None,
     ):
         live = os.environ.get("GAIA_ENABLE_LIVE", "").strip().lower() in ("1", "true", "yes", "on")
         # Live relays stamp wall-clock fetch time; frozen sim-time would fail
@@ -91,27 +93,24 @@ class GatewayRuntime:
             for _dev in build_live_fleet(self.clock, key_dir=key_dir).devices():
                 self.fleet.add(_dev)
 
+        # Standby may register simulated devices, but cannot open mutable
+        # state, arm timers or contact physical actuators.
+        self.activation = before_state(self.fleet) if before_state else None
+        standby = self.activation is not None
+        self.key_dir = key_dir
+
         # Pay-on-verified actuation over the operator's own plugs (GAIA_ACTUATION_ENABLED);
         # None when off, and then no actuation capability is advertised.
         from gaia.actuation import build_controller
 
-        self.actuation = build_controller(self.fleet, self.clock, key_dir=key_dir)
+        self.actuation = build_controller(self.fleet, self.clock, key_dir=key_dir, standby=standby)
         # With actuation on: the plugs' consumption store (oracle_core.storage: SQLite in the
         # data directory, Postgres via ORACLE_DATABASE_URL) and the owner requests' nonces.
         # The sampler is started by gaia.main in the serving process, never here.
         self.consumption = None
         self.owner_nonces = None
-        if self.actuation is not None:
-            from pathlib import Path
-
-            from oracle_core.storage import open_store
-
-            from gaia.consumption import ConsumptionStore
-            from gaia.owner_auth import NonceBook
-
-            data_dir = Path(os.environ.get("GAIA_ACTUATION_DIR", "") or Path(key_dir).parent)
-            self.consumption = ConsumptionStore(open_store(data_dir=data_dir))
-            self.owner_nonces = NonceBook(data_dir / "owner-nonces.json")
+        if not standby:
+            self.open_state()
 
         self.verifier = PlausibilityVerifier(self.fleet)
         self.service = VerifierService(self.verifier)
@@ -124,12 +123,30 @@ class GatewayRuntime:
 
         self.gazetteer = load_default()
 
+    def open_state(self) -> None:
+        if self.actuation is not None:
+            if self.activation is not None:
+                self.actuation.restore_leases()
+            from pathlib import Path
+
+            from oracle_core.storage import open_store
+
+            from gaia.consumption import ConsumptionStore
+            from gaia.owner_auth import NonceBook
+
+            data_dir = Path(os.environ.get("GAIA_ACTUATION_DIR", "") or Path(self.key_dir).parent)
+            self.consumption = ConsumptionStore(open_store(data_dir=data_dir))
+            self.owner_nonces = NonceBook(data_dir / "owner-nonces.json")
+
     def read(self, device_id: str) -> dict[str, Any]:
         """One reading; in autotick mode simulated time advances per read so
         consecutive reads see a moving world (like polling real hardware)."""
         if self.autotick:
             self.clock.advance(self.tick_s)
-        return self.fleet.read(device_id)
+        from gaia.devices._live_base import source_budget
+
+        with source_budget():
+            return self.fleet.read(device_id)
 
     def warm_up(self, readings_per_device: int = 40) -> None:
         """Build enough history for z-scores/siblings before selling verdicts."""
@@ -729,6 +746,10 @@ def _p4_geo_handler(runtime: GatewayRuntime, default_device: str, *, fixed_devic
             has_lon = raw.get("longitude") is not None
             if has_lat != has_lon:
                 raise ValueError("latitude and longitude must be supplied together")
+            if isinstance(device, UsgsWaterQuality):
+                # A bbox call temporarily changes this device's query.
+                with device.query_gate:
+                    return runtime.read(device_id)
             if not isinstance(device, point_types):
                 return runtime.read(device_id)
             if not has_lat:
@@ -772,7 +793,10 @@ def _window_handler(runtime: GatewayRuntime):
         n = int(data.get("n") or 10)
         if not 1 <= n <= 500:
             raise ValueError("n must be in [1, 500]")
-        readings = [runtime.read(device_id) for _ in range(n)]
+        from gaia.devices._live_base import source_budget
+
+        with source_budget():
+            readings = [runtime.read(device_id) for _ in range(n)]
         return {"device_id": device_id, "count": n, "readings": readings}
     return handler
 
@@ -2133,6 +2157,7 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
             owner_consumption_handler,
         )
 
+        first_control = len(caps)
         caps.append(Capability(
             capability_id="gaia.actuator.list@v1",
             description="Free. The operator's actuators (metering smart plugs): commands, "
@@ -2156,14 +2181,15 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
         ))
         store = getattr(runtime, "consumption", None)
         nonces = getattr(runtime, "owner_nonces", None)
-        if store is not None and nonces is not None:
+        activation = getattr(runtime, "activation", None)
+        if activation is not None or (store is not None and nonces is not None):
             caps.append(Capability(
                 capability_id="gaia.owner.command@v1",
                 description="Free, for a plug's owner only: switch your own plug 'on' for "
                             "duration_s or 'off', signed with your wallet (EIP-712 OwnerRequest, "
                             "domain GAIA/1/8453; the owner or a delegate named in the operator's "
                             "file). No hub, no payment. Returns the same evidence as gaia.actuate@v1.",
-                handler=owner_command_handler(controller, url.rstrip("/"), nonces),
+                handler=lambda data: owner_command_handler(controller, url.rstrip("/"), runtime.owner_nonces)(data),
                 product_id=product, input_schema=OWNER_COMMAND_IN, output_schema=ACTUATE_OUT,
                 price_per_call_usd=0.0, p50_latency_ms=1500,
             ))
@@ -2172,7 +2198,8 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
                 description="Free, for a plug's owner only: your plug's consumption in hourly or "
                             "daily buckets (energy, mean and peak power, minutes on), signed by "
                             "the plug's device key. Request signed with your wallet (EIP-712).",
-                handler=owner_consumption_handler(controller, store, url.rstrip("/"), nonces),
+                handler=lambda data: owner_consumption_handler(
+                    controller, runtime.consumption, url.rstrip("/"), runtime.owner_nonces)(data),
                 product_id=product, input_schema=OWNER_CONSUMPTION_IN, output_schema=CONSUMPTION_OUT,
                 price_per_call_usd=0.0, p50_latency_ms=20,
             ))
@@ -2185,10 +2212,22 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
                                 "peak power, minutes on, in whole finished UTC hours or days, "
                                 "signed by the plug's device key. Switching a real plug is never "
                                 "for sale.",
-                    handler=consumption_read_handler(controller, store),
+                    handler=lambda data: consumption_read_handler(controller, runtime.consumption)(data),
                     product_id=product, input_schema=CONSUMPTION_IN, output_schema=CONSUMPTION_OUT,
                     price_per_call_usd=CONSUMPTION_PRICE_USD, p50_latency_ms=20,
                 ))
+
+        if activation is not None:
+            # Gate the actual validated handlers. No second parser for an
+            # invoke body, and no blocked thread pool while the old owner drains.
+            def after_transfer(handler):
+                async def guarded(data):
+                    await activation.wait()
+                    return await asyncio.to_thread(handler, data)
+                return guarded
+
+            for cap in caps[first_control:]:
+                cap.handler = after_transfer(cap.handler)
 
     from gaia.devices.live_imagery import Sentinel2Point
 

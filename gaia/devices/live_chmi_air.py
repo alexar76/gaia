@@ -10,12 +10,12 @@ import csv
 import io
 import logging
 import re
-import threading
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from gaia.clock import SimClock
+from gaia.devices._catalog_refresh import CatalogRefresh
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import LiveDevice, _env, _num
 from gaia.source_policy import require_approved_source
@@ -48,11 +48,6 @@ CHMI_AIR_MESH: tuple[tuple[str, str, float, float, str], ...] = (
     ("cz-aq-karvina-01", "1366434", 49.8638, 18.5515, "Karviná"),
 )
 
-_csv_lock = threading.Lock()
-_csv_until = 0.0
-_csv_rows: dict[str, tuple[datetime, float]] = {}
-
-
 def _parse_stamp(raw: str) -> datetime | None:
     text = (raw or "").strip()
     if not text:
@@ -66,39 +61,52 @@ def _parse_stamp(raw: str) -> datetime | None:
     return when.astimezone(UTC)
 
 
-def _load_csv(device: LiveDevice) -> dict[str, tuple[datetime, float]]:
-    global _csv_until, _csv_rows
-    with _csv_lock:
-        if time.monotonic() < _csv_until and _csv_rows:
-            return _csv_rows
-        text = device._fetch_text(_CSV_URL, max_chars=2_000_000)
-        reader = csv.DictReader(io.StringIO(text))
-        fresh: dict[str, tuple[datetime, float]] = {}
+class _AirCatalog:
+    """One bounded refresh per mesh, including missing and expired observations."""
+
+    def __init__(self, device: LiveDevice) -> None:
+        self.device = device
+        self.active = False
+        self.until = 0.0
+        self.rows: dict[str, tuple[datetime, float]] = {}
+        self.refresh = CatalogRefresh(self._load)
+
+    def _load(self) -> None:
+        if time.monotonic() < self.until:
+            return
+        text = self.device._fetch_text(_CSV_URL, max_chars=2_000_000)
+        reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")), skipinitialspace=True)
+        fields = {k.strip() for k in reader.fieldnames or []}
+        if not {"idRegistration", "startTime", "idValueType", "value"} <= fields:
+            raise DeviceOffline("ČHMÚ invalid air CSV header")
+        rows: dict[str, tuple[datetime, float]] = {}
         now = datetime.now(UTC)
         for row in reader:
-            if not isinstance(row, dict):
-                continue
-            norm = {str(k).strip(): str(v).strip() for k, v in row.items() if k is not None}
-            if norm.get("idValueType") != _OPERATIONAL:
-                continue
+            norm = {k.strip(): (v or "").strip() for k, v in row.items() if k is not None}
             rid = norm.get("idRegistration", "")
-            if not _SAFE_REG.fullmatch(rid):
+            if norm.get("idValueType") != _OPERATIONAL or not _SAFE_REG.fullmatch(rid):
                 continue
             stamp = _parse_stamp(norm.get("startTime", ""))
             value = _num(norm.get("value"))
-            # Sentinel error magnitudes (e.g. -5009) and non-physical PM2.5 rejected.
-            if stamp is None or value is None or not 0.0 <= value <= 1000.0:
+            if stamp is None or stamp > now or value is None or not 0 <= value <= 1000:
                 continue
-            if not timedelta(hours=-1) <= now - stamp <= _MAX_AGE:
-                continue
-            prev = fresh.get(rid)
-            if prev is None or stamp > prev[0]:
-                fresh[rid] = (stamp, float(value))
-        if not fresh:
-            raise DeviceOffline(f"{device.device_id}: ČHMÚ air CSV has no operational PM values")
-        _csv_rows = fresh
-        _csv_until = time.monotonic() + _CACHE_TTL_S
-        return _csv_rows
+            if rid not in rows or stamp > rows[rid][0]:
+                rows[rid] = (stamp, value)
+        self.rows = rows
+        self.until = time.monotonic() + _CACHE_TTL_S
+
+    def prime(self) -> None:
+        self.active = True
+        if time.monotonic() >= self.until:
+            self.refresh.prefetch()
+
+    def reason(self, registration: str) -> str | None:
+        point = self.rows.get(registration)
+        if point is None:
+            return "no_pm25"
+        if datetime.now(UTC) - point[0] > _MAX_AGE:
+            return "stale_pm25"
+        return None
 
 
 class ChmiAir(LiveDevice):
@@ -123,6 +131,7 @@ class ChmiAir(LiveDevice):
         latitude: float,
         longitude: float,
         place: str,
+        catalog: _AirCatalog | None = None,
         **kw: Any,
     ) -> None:
         registration_id = str(registration_id or "").strip()
@@ -140,44 +149,59 @@ class ChmiAir(LiveDevice):
             "Empty or stale → offline.)"
         )
         super().__init__(device_id, clock, **kw)
+        self._catalog = catalog or _AirCatalog(self)
+
+    def prime_catalog(self) -> None:
+        self._catalog.prime()
+
+    def read_pause(self) -> dict[str, Any] | None:
+        if not self._catalog.active:
+            return None
+        self._catalog.prime()
+        remaining = self._catalog.until - time.monotonic()
+        if remaining <= 0:
+            if self._catalog.refresh.running and self._catalog.reason(self.registration_id):
+                return {"reason": "air_refresh", "until": time.time() + 10}
+            return None
+        reason = self._catalog.reason(self.registration_id)
+        if reason:
+            return {"reason": reason, "until": time.time() + min(110, remaining)}
+        return None
 
     def sample(self) -> dict[str, float]:
-        rows = _load_csv(self)
-        point = rows.get(self.registration_id)
-        if point is None:
-            raise DeviceOffline(f"{self.device_id}: ČHMÚ no current PM2.5 for registration")
-        stamp, value = point
-        return {
-            "pm2_5_ugm3": value,
-            "latitude": self.latitude,
-            "longitude": self.longitude,
-            "observation_unix": stamp.timestamp(),
-        }
+        self._catalog.active = True
+        if time.monotonic() >= self._catalog.until:
+            self._catalog.refresh.run()
+        return self.map(self._catalog.rows)
 
     def map(self, payload: Any) -> dict[str, float]:
-        # Unit tests pass a pre-parsed {registration_id: (stamp, value)} dict.
         if isinstance(payload, dict) and self.registration_id in payload:
             stamp, value = payload[self.registration_id]
-            if isinstance(stamp, datetime):
+            if isinstance(stamp, datetime) and stamp.tzinfo is not None:
+                if not timedelta(0) <= datetime.now(UTC) - stamp <= _MAX_AGE:
+                    raise DeviceOffline(f"{self.device_id}: ČHMÚ PM2.5 outside freshness window")
                 return {
                     "pm2_5_ugm3": float(value),
                     "latitude": self.latitude,
                     "longitude": self.longitude,
                     "observation_unix": stamp.astimezone(UTC).timestamp(),
                 }
-        raise DeviceOffline(f"{self.device_id}: ČHMÚ map needs registration payload")
+        raise DeviceOffline(f"{self.device_id}: ČHMÚ no current PM2.5 for registration")
 
 
 def register_chmi_air_relays(fleet: Any, clock: SimClock, *, key_dir: str) -> int:
     if _env("GAIA_CHMI_AIR_ENABLED", "1").lower() not in ("1", "true", "yes", "on"):
         return 0
     n = 0
+    catalog = None
     for device_id, reg_id, lat, lon, place in CHMI_AIR_MESH:
         try:
-            fleet.add(ChmiAir(
+            device = ChmiAir(
                 device_id, clock, registration_id=reg_id, latitude=lat, longitude=lon,
-                place=place, site=f"live-{device_id}", key_dir=key_dir,
-            ))
+                place=place, catalog=catalog, site=f"live-{device_id}", key_dir=key_dir,
+            )
+            catalog = device._catalog
+            fleet.add(device)
             n += 1
         except ValueError as exc:
             log.warning("ČHMÚ air %s skipped: %s", device_id, exc)

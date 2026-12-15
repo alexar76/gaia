@@ -23,7 +23,8 @@ latitude,longitude,bright_ti4,acq_date,acq_time,confidence
 """
 
 SAFECAST = [
-    {"id": 1, "value": 88.5, "unit": "cpm", "latitude": 37.42, "longitude": 141.03},
+    {"id": 1, "value": 88.5, "unit": "cpm",
+     "captured_at": datetime.now(timezone.utc).isoformat(), "latitude": 37.42, "longitude": 141.03},
 ]
 
 CYBERNEWS = {

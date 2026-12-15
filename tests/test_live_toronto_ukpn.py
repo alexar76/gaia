@@ -186,3 +186,24 @@ def test_ukpn_authoritative_empty_and_count_mismatch(sources, monkeypatch):
     monkeypatch.setattr(outages, "_fetch", lambda url: _metadata(0, delta=-1800))
     with pytest.raises(DeviceOffline, match="stale"):
         outages.read()
+
+
+def test_toronto_compact_utc_preserves_all_events_and_refuses_overflow(sources, monkeypatch):
+    import json
+
+    roads, _, _ = sources
+    payload = {"Closure": [_road("a"), _road("b")]}
+    monkeypatch.setattr(roads, "_snapshot", lambda: (payload, _NOW))
+    before = _verified(roads)["hotspots"]
+    normal = len(json.dumps(before, ensure_ascii=False, separators=(",", ":")).encode())
+    monkeypatch.setattr(live_toronto, "_MAX_HOTSPOT_BYTES", normal - 1)
+    after = _verified(roads)["hotspots"]
+    assert len(before) == len(after) == 2
+    for a, b in zip(before, after):
+        for key in ("issue_at", "valid_from", "valid_until", "source_published_at", "source_expires_at"):
+            assert b[key].endswith("Z") and datetime.fromisoformat(a[key]) == datetime.fromisoformat(b[key])
+            b[key] = a[key]
+        assert a == b
+    monkeypatch.setattr(live_toronto, "_MAX_HOTSPOT_BYTES", 1)
+    with pytest.raises(DeviceOffline, match="response budget"):
+        roads.read()

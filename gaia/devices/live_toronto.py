@@ -11,7 +11,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from gaia.devices._live_base import LiveDevice, _UA, _num
+from gaia.devices._catalog_refresh import CatalogRefresh, WarmSnapshot
+from gaia.devices._live_base import LiveDevice, _UA, _num, bounded_fetch
 from gaia.devices._policy import _assert_url_allowed
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live_p0 import signed_cluster_read
@@ -164,6 +165,18 @@ class TorontoRoadRestrictions(LiveDevice):
     fields = {"latitude": "deg", "longitude": "deg", "transport_notice_count": "count",
               "source_published_unix": "s", "source_expires_unix": "s"}
 
+    _cached: WarmSnapshot | None = None
+
+    def prime_catalog(self) -> CatalogRefresh | None:
+        if self._cached is None:
+            self._cached = WarmSnapshot(self._snapshot, refresh_s=240, expire_s=540)
+        self._cached.prime()
+        return self._cached.refresh
+
+    def read_pause(self) -> None:
+        if self._cached is not None:
+            self._cached.prime()
+
     def _snapshot(self) -> tuple[Any, datetime]:
         require_approved_source(self.policy_id).require_endpoint(self.url)
         url = _assert_url_allowed(self.url)
@@ -185,7 +198,8 @@ class TorontoRoadRestrictions(LiveDevice):
             raise DeviceOffline(f"{self.device_id}: invalid Toronto road snapshot or HTTP Date") from exc
 
     def read(self) -> dict[str, Any]:
-        payload, published = self._snapshot()
+        # Re-evaluate current closures and the source Date on every call.
+        payload, published = self._cached.get() if self._cached else bounded_fetch(self._snapshot)
         now = datetime.now(UTC)
         expires = published + _ROAD_SNAPSHOT_AGE
         if not published <= now < expires:
@@ -234,8 +248,19 @@ class TorontoRoadRestrictions(LiveDevice):
                 "issue_at": issue.isoformat(), "valid_from": start.isoformat(),
                 "valid_until": end.isoformat(), "claim_class": "published_road_notice",
             })
-        if len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()) > _MAX_HOTSPOT_BYTES:
-            raise DeviceOffline(f"{self.device_id}: Toronto event geometry exceeds the response budget")
+
+        def size():
+            return len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode())
+
+        if size() > _MAX_HOTSPOT_BYTES:
+            # UTC Z and +00:00 denote the same instant. Keep the complete
+            # geometry, IDs, schedule and snapshot validity on every row.
+            for row in rows:
+                for key in ("issue_at", "valid_from", "valid_until", *source_times):
+                    if isinstance(row.get(key), str) and row[key].endswith("+00:00"):
+                        row[key] = row[key][:-6] + "Z"
+            if size() > _MAX_HOTSPOT_BYTES:
+                raise DeviceOffline(f"{self.device_id}: Toronto event geometry exceeds the response budget")
         return signed_cluster_read(
             self, rows, numeric_keys=tuple(self.fields), structured_keys=("geometry", "event_bbox"),
             meta_keys=("event_id", "title", "notice_type", "notice_subtype", "severity", "notice_text",

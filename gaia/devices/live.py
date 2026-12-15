@@ -32,12 +32,14 @@ up with wall-clock fetch time.
 from __future__ import annotations
 
 import logging
+import math
 import re
 from typing import Any
 
 import httpx
 
 from gaia.clock import SimClock
+from gaia.devices._catalog_refresh import CatalogRefresh, WarmSnapshot
 from gaia.devices.base import DeviceOffline, VirtualDevice
 # Re-exported: eight modules and the test suite import these FROM here, so the split
 # must not move the public surface. _live_base holds the base class and coercion
@@ -405,6 +407,67 @@ class USGSRiverGauge(LiveDevice):
             f"?format=json&sites={usgs_site}&parameterCd=00060,00065&siteStatus=all"
         )
 
+        self._river = WarmSnapshot(self._load_station, refresh_s=600, expire_s=900)
+        self._primed = False
+
+    def _load_station(self):
+        return {self.usgs_site: self.sample()}, self.clock.iso()
+
+    @staticmethod
+    def share_snapshot(gauges: list[USGSRiverGauge]) -> None:
+        """One NWIS request for the small configured fleet, never client input."""
+        if not 2 <= len(gauges) <= 16:
+            return
+        first = gauges[0]
+        sites = sorted({g.usgs_site for g in gauges})
+        url = first.url.replace("sites=" + first.usgs_site, "sites=" + ",".join(sites))
+
+        def load():
+            payload = first._fetch(url)
+            grouped = {site: [] for site in sites}
+            for row in payload["value"]["timeSeries"]:
+                if not isinstance(row, dict):
+                    continue
+                codes = (row.get("sourceInfo") or {}).get("siteCode") or []
+                if len(codes) != 1 or not isinstance(codes[0], dict):
+                    continue
+                site = codes[0].get("value")
+                if site in grouped and codes[0].get("agencyCode", "USGS") == "USGS":
+                    grouped[site].append(row)
+            samples = {}
+            for site, rows in grouped.items():
+                try:
+                    values = first.map({"value": {"timeSeries": rows}})
+                except DeviceOffline:
+                    continue
+                samples[site] = {k: v for k, v in values.items() if v is not None}
+            if not samples:
+                raise DeviceOffline("USGS NWIS has no station values")
+            return samples, first.clock.iso()
+
+        snapshot = WarmSnapshot(load, refresh_s=600, expire_s=900)
+        for gauge in gauges:
+            gauge._river = snapshot
+            gauge._primed = True
+
+    def prime_catalog(self) -> CatalogRefresh | None:
+        if self._primed or self.device_id == "usgs-river-01":
+            self._primed = True
+            self._river.prime()
+            return self._river.refresh
+
+    def read_pause(self) -> None:
+        if self._primed:
+            self._river.prime()
+
+    def read(self) -> dict[str, Any]:
+        if not self._primed:
+            return super().read()
+        stations, fetched_at = self._river.get()
+        if self.usgs_site not in stations:
+            raise DeviceOffline(f"{self.device_id}: USGS NWIS has no values")
+        return self._attest_sample(stations[self.usgs_site], fetched_at)
+
     def map(self, payload: Any) -> dict[str, float | None]:
         series = (((payload or {}).get("value") or {}).get("timeSeries")) or []
         out: dict[str, float | None] = {"discharge_m3s": None, "gage_height_m": None}
@@ -419,7 +482,8 @@ class USGSRiverGauge(LiveDevice):
             if not values or not isinstance(values[-1], dict):
                 continue
             raw = _num(values[-1].get("value"))
-            if raw is None:
+            missing = _num((row.get("variable") or {}).get("noDataValue", -999999))
+            if raw is None or raw == missing or not math.isfinite(raw):
                 continue
             if code == "00060":  # ft³/s → m³/s
                 out["discharge_m3s"] = raw * _FT3S_TO_M3S

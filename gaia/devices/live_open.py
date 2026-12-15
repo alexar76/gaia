@@ -8,13 +8,18 @@ quarantine document and must never become runtime fallbacks here.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
+import time
 import uuid
+from concurrent.futures import Future
+from datetime import UTC, datetime, timedelta
 from itertools import islice
 from typing import Any
 
 from gaia.clock import SimClock
+from gaia.devices._catalog_refresh import CatalogRefresh, WarmSnapshot
 from gaia.devices.base import DeviceOffline
 from gaia.devices import live as livemod
 from gaia.devices.live import (
@@ -624,6 +629,11 @@ class SafecastRadiation(LiveDevice):
         "(Safecast measurements API; Creative Commons CC0 1.0 — public domain dedication)"
     )
     _default_limit = 2000
+    # One budget for all pages, including slow streaming responses. The HTTP
+    # timeout limits inactivity on a single page, not elapsed time for a read.
+    _read_budget_s = 4.0
+    _probe_slots = threading.BoundedSemaphore(3)
+    max_json_bytes = 2 * 1024 * 1024
 
     def __init__(
         self,
@@ -641,6 +651,11 @@ class SafecastRadiation(LiveDevice):
         self.longitude = float(longitude)
         dist = max(1_000, min(int(distance_m), 1_000_000))
         self._distance_m = dist
+        self._page_lock = threading.Lock()
+        self._first_page: tuple[float, datetime, int, list[Any]] | None = None
+        self._probe = CatalogRefresh(self._probe_coverage, timeout_s=17)
+        self._activated = False
+        self._archive = WarmSnapshot(self._load_archive, refresh_s=1800, expire_s=3600)
         # 0 = no captured_after (citizen-survey archive: AU 2014 drive grids).
         self._max_age_days = max(0, min(int(max_age_days), 7300))
         self.url = (
@@ -659,22 +674,77 @@ class SafecastRadiation(LiveDevice):
         # Archive queries (no recency window) need more pages; Hub SKU stays light.
         return 40 if self._max_age_days == 0 else 5
 
-    def _safecast_url(self, page: int) -> str:
+    def _safecast_url(self, page: int, *, end: datetime | None = None, days: int | None = None) -> str:
         url = f"{self.url}&page={max(1, int(page))}"
         if self._max_age_days <= 0:
             return url
-        # Recency window per read — Safecast holds 15+ years. The default Hub SKU
-        # sells recent CPM; extra map anchors may set max_age_days=0 for archives.
-        from datetime import datetime, timedelta, timezone
+        end = end or datetime.now(UTC)
+        start = end - timedelta(days=days or self._max_age_days)
+        return (f"{url}&captured_after={start:%Y-%m-%dT%H:%M:%SZ}"
+                f"&captured_before={end:%Y-%m-%dT%H:%M:%SZ}&unit=cpm&order=captured_at+desc")
 
-        after = (
-            datetime.now(timezone.utc) - timedelta(days=self._max_age_days)
-        ).strftime("%Y-%m-%d")
-        return f"{url}&captured_after={after}"
+    def _page(self, url: str) -> list[Any]:
+        rows = self._fetch(url)
+        if not isinstance(rows, list) or len(rows) > 150:
+            raise DeviceOffline(f"{self.device_id}: invalid Safecast page")
+        return rows
+
+    def _probe_coverage(self) -> None:
+        # Even with an order parameter the API can start at the oldest edge.
+        # Prefer the last week, then retry an empty area with the full window.
+        with self._probe_slots:
+            if self._first_page and self._first_page[0] > time.monotonic():
+                return
+            end = datetime.now(UTC)
+            days = min(7, self._max_age_days)
+            rows = self._page(self._safecast_url(1, end=end, days=days))
+            if not rows and days < self._max_age_days:
+                days = self._max_age_days
+                rows = self._page(self._safecast_url(1, end=end, days=days))
+            self._first_page = (time.monotonic() + 110, end, days, rows)
+
+    def _load_archive(self):
+        # The AU survey archives have no recency filter. Drain the original
+        # page budget in the background and retain only validated CPM points.
+        rows = self._read_pages(budget_s=20.0)
+        return self.collect_hotspots(rows), self.clock.iso()
+
+    def prime_catalog(self) -> CatalogRefresh | None:
+        self._activated = True
+        if not self._max_age_days:
+            self._archive.prime()
+            return self._archive.refresh
+        elif not self._first_page or time.monotonic() >= self._first_page[0]:
+            self._probe.prefetch()
+
+    def read_pause(self) -> dict[str, Any] | None:
+        if not self._activated:
+            return None
+        self.prime_catalog()
+        if not self._max_age_days:
+            if self._archive.current is None and self._archive.refresh.running:
+                return {"reason": "cpm_refresh", "until": time.time() + 10}
+            return None
+        first = self._first_page
+        if not first or first[0] <= time.monotonic():
+            if self._probe.running and (not first or not first[3]):
+                return {"reason": "cpm_refresh", "until": time.time() + 10}
+        elif not first[3]:
+            return {"reason": "no_cpm", "until": time.time() + first[0] - time.monotonic()}
+        return None
+
+    def _nearby(self, lat: float, lon: float) -> bool:
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            return False
+        a, b = math.radians(self.latitude), math.radians(lat)
+        delta = math.radians(lon - self.longitude)
+        h = math.sin((b - a) / 2) ** 2 + math.cos(a) * math.cos(b) * math.sin(delta / 2) ** 2
+        return h <= math.sin(self._distance_m / (2 * 6_371_008.8)) ** 2
 
     def collect_hotspots(self, payload: Any, *, limit: int | None = None) -> list[dict[str, Any]]:
         rows = payload if isinstance(payload, list) else []
         scored: list[dict[str, Any]] = []
+        now = datetime.now(UTC)
         for row in rows:
             if not isinstance(row, dict):
                 continue
@@ -685,17 +755,21 @@ class SafecastRadiation(LiveDevice):
             cpm = _num(row.get("value"))
             lat = _num(row.get("latitude"))
             lon = _num(row.get("longitude"))
-            if cpm is None or lat is None or lon is None:
+            if cpm is None or not math.isfinite(cpm) or cpm < 0:
                 continue
-            item: dict[str, Any] = {
-                "cpm": float(cpm),
-                "latitude": float(lat),
-                "longitude": float(lon),
-            }
+            if lat is None or lon is None or not self._nearby(lat, lon):
+                continue
             captured = str(row.get("captured_at") or "").strip()
-            if captured:
-                item["captured_at"] = captured[:40]
-            scored.append(item)
+            try:
+                stamp = datetime.fromisoformat(captured)
+                if stamp.tzinfo is None or stamp > now:
+                    continue
+                if self._max_age_days and now - stamp > timedelta(days=self._max_age_days):
+                    continue
+            except (ValueError, OverflowError):
+                continue
+            scored.append({"cpm": cpm, "latitude": lat, "longitude": lon,
+                           "captured_at": stamp.isoformat()})
         scored.sort(key=lambda h: h["cpm"], reverse=True)
         default_cap = 5000 if self._max_age_days == 0 else self._default_limit
         cap = max(1, min(int(limit or default_cap), 5000))
@@ -720,22 +794,78 @@ class SafecastRadiation(LiveDevice):
         row = self.collect_hotspots(payload, limit=1)[0]
         return {k: float(row[k]) for k in self.fields}
 
-    def read(self) -> dict[str, Any]:
-        # Safecast serves ≤150/page — pull several pages for a factual cluster.
-        pages: list[Any] = []
-        for page_i in range(1, self._page_budget() + 1):
+    def sample(self) -> dict[str, float]:
+        row = self.collect_hotspots(self._read_pages(), limit=1)[0]
+        return {k: float(row[k]) for k in self.fields}
+
+    def _read_pages(self, *, budget_s: float | None = None) -> list[Any]:
+        if not self._page_lock.acquire(blocking=False):
+            raise DeviceOffline(f"{self.device_id}: Safecast read already in progress")
+        deadline = time.monotonic() + (self._read_budget_s if budget_s is None else budget_s)
+        pages: list[list[Any]] = []
+        done: Future[None] = Future()
+
+        def drain() -> None:
+            error = None
             try:
-                chunk = self._fetch(self._safecast_url(page_i))
-            except DeviceOffline:
-                if pages:
-                    break  # degrade to the pages already fetched
-                raise
-            if not isinstance(chunk, list) or not chunk:
-                break
-            pages.extend(chunk)
-            if len(chunk) < 150:
-                break
-        hotspots = self.collect_hotspots(pages)
+                end, days, first = None, None, None
+                if self._max_age_days:
+                    self._activated = True
+                    if not self._first_page or self._first_page[0] <= time.monotonic():
+                        self._probe.run()
+                    assert self._first_page is not None
+                    _, end, days, first = self._first_page
+                last_duration = 0.0
+                for page in range(1, self._page_budget() + 1):
+                    # Avoid starting another archive page that is unlikely to fit.
+                    started = time.monotonic()
+                    if started + last_duration >= deadline:
+                        break
+                    if page == 1 and first is not None:
+                        chunk = first
+                    else:
+                        chunk = self._page(self._safecast_url(page, end=end, days=days))
+                    if time.monotonic() >= deadline:
+                        if not pages:
+                            raise DeviceOffline(f"{self.device_id}: Safecast read timed out")
+                        break
+                    if not chunk:
+                        break
+                    last_duration = time.monotonic() - started
+                    pages.append(chunk)
+                    if len(chunk) < 150:
+                        break
+            except Exception as exc:
+                error = exc
+            finally:
+                self._page_lock.release()
+            if error is not None:
+                done.set_exception(error)
+            else:
+                done.set_result(None)
+
+        try:
+            threading.Thread(target=drain, daemon=True, name="gaia-safecast").start()
+        except RuntimeError:
+            self._page_lock.release()
+            raise DeviceOffline(f"{self.device_id}: Safecast worker unavailable") from None
+        try:
+            done.result(timeout=max(0.0, deadline - time.monotonic()))
+        except (TimeoutError, DeviceOffline) as exc:
+            if not pages:
+                if isinstance(exc, DeviceOffline):
+                    raise
+                raise DeviceOffline(f"{self.device_id}: Safecast read timed out") from None
+        # Snapshot complete pages only. A late worker never signs a reading,
+        # increments the sequence or publishes data to subsequent calls.
+        return [row for chunk in pages.copy() for row in chunk]
+
+    def read(self) -> dict[str, Any]:
+        if self._activated and not self._max_age_days:
+            hotspots, fetched_at = self._archive.get()
+        else:
+            hotspots = self.collect_hotspots(self._read_pages())
+            fetched_at = self.clock.iso()
         honest = {k: float(hotspots[0][k]) for k in self.fields}
         values = {k: round(v, 4) for k, v in self._faulted(honest).items()}
         self._seq += 1
@@ -755,7 +885,7 @@ class SafecastRadiation(LiveDevice):
             "site": self.site,
             "firmware": self.firmware,
             "seq": self._seq,
-            "ts": self.clock.iso(),
+            "ts": fetched_at,
             "values": values,
             "units": dict(self.fields),
             "hotspots": cluster,

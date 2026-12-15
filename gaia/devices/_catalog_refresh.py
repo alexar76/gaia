@@ -6,6 +6,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import Future
+from typing import Generic, TypeVar
 
 from gaia.devices.base import DeviceOffline
 
@@ -84,3 +85,46 @@ class CatalogRefresh:
                 self._retry_at = time.monotonic() + self.cooldown_s
             self._inflight = None
             attempt.set_result(error)
+
+
+_T = TypeVar("_T")
+
+
+class WarmSnapshot(Generic[_T]):
+    """One fixed public query, with a soft refresh age and hard expiry.
+
+    The loader publishes a complete value in one assignment. Never sign,
+    advance the device sequence or write history in that worker. Reads may
+    keep the previous value while refreshing, only up to the hard expiry.
+    """
+
+    def __init__(self, load: Callable[[], _T], *, refresh_s: float, expire_s: float):
+        if not 0 < refresh_s < expire_s:
+            raise ValueError("invalid snapshot lifetime")
+        self.load = load
+        self.refresh_s = refresh_s
+        self.expire_s = expire_s
+        self.current: tuple[float, _T] | None = None
+        self.refresh = CatalogRefresh(self._update, timeout_s=3.0)
+
+    def _update(self) -> None:
+        previous = self.current
+        if previous is None or time.monotonic() - previous[0] >= self.refresh_s:
+            value = self.load()
+            self.current = (time.monotonic(), value)
+
+    def prime(self) -> None:
+        previous = self.current
+        if previous is None or time.monotonic() - previous[0] >= self.refresh_s:
+            self.refresh.prefetch()
+
+    def get(self) -> _T:
+        previous = self.current
+        if previous is None or time.monotonic() - previous[0] >= self.expire_s:
+            self.refresh.run()
+            previous = self.current
+            if previous is None or time.monotonic() - previous[0] >= self.expire_s:
+                raise DeviceOffline("upstream snapshot expired")
+        else:
+            self.prime()
+        return previous[1]
