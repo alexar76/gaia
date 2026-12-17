@@ -28,6 +28,7 @@ from typing import Any
 from urllib.parse import quote
 
 from gaia.clock import SimClock
+from gaia.devices._catalog_refresh import FixedFeed
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import LiveDevice, _env, _lat_lon, _num
 from gaia.devices.live_p0 import NwsCapAlerts, geojson_centroid, resolve_wgs84, signed_cluster_read
@@ -341,7 +342,7 @@ class EcccClimateHourly(LiveDevice):
         }
 
 
-class DefraAurn(LiveDevice):
+class DefraAurn(FixedFeed, LiveDevice):
     """Defra AURN current UK DAQI via London Air ERG JSON.
 
     MonitoringIndex publishes pollutant-level Daily Air Quality Index values,
@@ -398,8 +399,10 @@ class DefraAurn(LiveDevice):
             "longitude": lon if lon is not None else -0.1546,
         }
 
-    def sample(self) -> dict[str, float]:
-        mapped = self.map(self._fetch(self.url))
+    max_json_bytes = 512_000
+
+    def _station_values(self, data):
+        mapped = self.map(data)
         if mapped.get("air_quality_index") is None:
             raise DeviceOffline(f"{self.device_id}: AURN returned no measured DAQI")
         return {k: v for k, v in mapped.items() if v is not None}

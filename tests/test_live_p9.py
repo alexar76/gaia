@@ -166,14 +166,15 @@ def test_hubeau_accepts_http_206(tmp_path, monkeypatch):
         station=station, latitude=lat, longitude=lon, key_dir=str(tmp_path),
     )
 
-    class _Resp:
-        status_code = 206
+    import httpx
+    from contextlib import contextmanager
 
-        def json(self):
-            return {"data": [{"resultat_obs": 1420.0, "date_obs": "2026-09-10T10:00:00Z",
-                              "latitude": lat, "longitude": lon}]}
+    @contextmanager
+    def respond(method, url, **kwargs):
+        yield httpx.Response(206, json={"data": [{"resultat_obs": 1420.0,
+            "date_obs": "2026-09-10T10:00:00Z", "latitude": lat, "longitude": lon}]})
 
-    monkeypatch.setattr("gaia.devices.live_p9.httpx.get", lambda *a, **k: _Resp())
+    monkeypatch.setattr(httpx, "stream", respond)
     payload = dev._fetch(dev._q_url)
     assert payload["data"][0]["resultat_obs"] == 1420.0
 

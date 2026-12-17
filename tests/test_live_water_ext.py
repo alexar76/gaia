@@ -48,7 +48,16 @@ def test_ea_tide_signs_measured_maod_and_sample_time(tmp_path, monkeypatch):
         "period": 900, "datumType": "http://environment.data.gov.uk/flood-monitoring/def/core/datumAOD",
         "latestReading": sample,
     }
-    monkeypatch.setattr(device, "_fetch", lambda url: {"items": measure})
+    def delayed_measure(url):
+        from gaia.devices._live_base import _deadline
+        import time
+
+        assert _deadline.get() - time.monotonic() > 35
+        return {"items": measure}
+
+    monkeypatch.setattr(device, "_fetch", delayed_measure)
+    device.prime_catalog().run()
+    assert device._seq == 0
     result = device.read()
     reading = result["reading"]
     assert verify_reading(reading, result["attestation"])

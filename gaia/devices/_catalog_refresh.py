@@ -28,12 +28,13 @@ class CatalogRefresh:
         self._inflight: Future[str | None] | None = None
         self._wait_until = 0.0
         self._retry_at = 0.0
+        self._failure: str | None = None
 
     def _begin(self) -> tuple[Future[str | None], float]:
         with self._lock:
             now = time.monotonic()
             if now < self._retry_at:
-                raise DeviceOffline("catalog refresh cooling down after failure")
+                raise DeviceOffline(self._failure or "catalog refresh cooling down after failure")
             attempt = self._inflight
             if attempt is None:
                 attempt = self._inflight = Future()
@@ -61,6 +62,10 @@ class CatalogRefresh:
         with self._lock:
             return self._inflight is not None
 
+    def retry_after(self) -> float:
+        with self._lock:
+            return max(0.0, self._retry_at - time.monotonic())
+
     def run(self) -> None:
         """Wait for a complete refresh or raise DeviceOffline for the relay's fallback."""
         attempt, deadline = self._begin()
@@ -81,6 +86,7 @@ class CatalogRefresh:
             # Never include an unexpected upstream response or URL in a public error.
             error = f"catalog refresh failed ({type(exc).__name__})"
         with self._lock:
+            self._failure = error
             if error is not None:
                 self._retry_at = time.monotonic() + self.cooldown_s
             self._inflight = None
@@ -128,3 +134,60 @@ class WarmSnapshot(Generic[_T]):
         else:
             self.prime()
         return previous[1]
+
+
+class FixedFeed:
+    """Background refresh for a fixed station. Never takes caller-specific input."""
+
+    _snapshot = None
+    _load_budget_s = 20
+    _refresh_s = 600
+    _expire_s = 900
+    _load_slots = threading.BoundedSemaphore(4)
+
+    def _station_data(self):
+        return self._fetch(self.url)
+
+    def _station_values(self, data):
+        return {k: v for k, v in self.map(data).items() if v is not None}
+
+    def _load_fixed(self):
+        from gaia.devices._live_base import source_budget
+
+        with self._load_slots, source_budget(self._load_budget_s):
+            data = self._station_data()
+            fetched = self.clock.iso()
+            if not self._station_values(data):
+                raise DeviceOffline(f"{self.device_id}: no observations")
+            return data, fetched
+
+    def prime_catalog(self) -> CatalogRefresh:
+        if self._snapshot is None:
+            self._snapshot = WarmSnapshot(self._load_fixed, refresh_s=self._refresh_s,
+                                          expire_s=self._expire_s)
+            self._snapshot.refresh.timeout_s = 0.6
+            self._snapshot.refresh.cooldown_s = 120
+        self._snapshot.prime()
+        return self._snapshot.refresh
+
+    def read_pause(self):
+        cache = self._snapshot
+        if cache is None:
+            return None
+        cache.prime()
+        current = cache.current
+        if current is None or time.monotonic() - current[0] >= cache.expire_s:
+            wait = cache.refresh.retry_after()
+            if wait:
+                return {"reason": "source_unavailable", "until": time.time() + wait}
+        return None
+
+    def sample(self):
+        return self._station_values(self._station_data())
+
+    def read(self):
+        if self._snapshot is None:
+            return super().read()
+        data, fetched = self._snapshot.get()
+        # Re-evaluate the provider's age and quality rules even on a cache hit.
+        return self._attest_sample(self._station_values(data), fetched)

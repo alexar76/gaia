@@ -6,6 +6,8 @@ import html
 import csv
 import gzip
 import hashlib
+import math
+from pathlib import Path
 from io import BytesIO
 import json
 import re
@@ -20,7 +22,8 @@ from urllib.parse import quote, urljoin
 import httpx
 
 from gaia.clock import SimClock
-from gaia.devices._live_base import independent_pages
+from gaia.devices._catalog_refresh import WarmSnapshot
+from gaia.devices._live_base import independent_pages, source_budget
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import LiveDevice, _env, _num
 from gaia.devices.live_p0 import signed_cluster_read
@@ -1232,8 +1235,16 @@ class NasaPowerSolar(CoordinateQueryable, LiveDevice):
         return {key: float(value) for key, value in values.items() if value is not None}
 
 
-def parse_snodas_tar(data: bytes, points: Any) -> list[dict[str, float | str]]:
-    """Sample documented metre/1000 SNODAS depth and SWE binary grid cells."""
+def _snodas_grid(data: bytes, day: str | None = None):
+    def unpack(archive, member, limit):
+        if not member.isfile() or (day and f"NATS{day}" not in member.name):
+            raise ValueError("unexpected SNODAS member")
+        with gzip.GzipFile(fileobj=archive.extractfile(member)) as stream:
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("oversized SNODAS member")
+        return raw
+
     try:
         import numpy as np
         with tarfile.open(fileobj=BytesIO(data), mode="r:") as archive:
@@ -1246,7 +1257,7 @@ def parse_snodas_tar(data: bytes, points: Any) -> list[dict[str, float | str]]:
                            if code in name and name.endswith(".dat.gz"))
                 txt = next(m for name, m in members.items()
                            if code in name and name.endswith(".txt.gz"))
-                header = gzip.decompress(archive.extractfile(txt).read()).decode("utf-8")
+                header = unpack(archive, txt, 65536).decode("utf-8")
                 props = {
                     key.strip(): value.strip()
                     for key, value in (line.split(":", 1) for line in header.splitlines()
@@ -1254,23 +1265,36 @@ def parse_snodas_tar(data: bytes, points: Any) -> list[dict[str, float | str]]:
                 }
                 rows = int(props["Number of rows"])
                 cols = int(props["Number of columns"])
-                raster = np.frombuffer(
-                    gzip.decompress(archive.extractfile(dat).read()), dtype=">i2"
-                )
+                if min(rows, cols) < 1 or rows * cols > 24_000_000:
+                    raise ValueError("invalid SNODAS grid size")
+                raster = np.frombuffer(unpack(archive, dat, 2 * rows * cols), dtype=">i2")
                 if raster.size != rows * cols:
                     raise ValueError("SNODAS raster dimensions do not match metadata")
                 grids[field] = raster.reshape((rows, cols))
-                meta = {
+                current = {
                     "rows": rows, "cols": cols,
                     "x0": float(props["Benchmark x-axis coordinate"]),
                     "y0": float(props["Benchmark y-axis coordinate"]),
                     "dx": float(props["X-axis resolution"]),
                     "dy": float(props["Y-axis resolution"]),
                 }
-    except (KeyError, StopIteration, tarfile.TarError, gzip.BadGzipFile, OSError,
+                if (meta and meta != current) or not all(math.isfinite(x) for x in current.values()):
+                    raise ValueError("inconsistent SNODAS grid metadata")
+                if min(current["dx"], current["dy"]) <= 0:
+                    raise ValueError("invalid SNODAS resolution")
+                meta = current
+            return grids, meta
+    except (KeyError, StopIteration, tarfile.TarError, EOFError, gzip.BadGzipFile, OSError,
             UnicodeDecodeError, ValueError) as exc:
         raise ValueError("invalid SNODAS daily archive") from exc
 
+
+def parse_snodas_tar(data: bytes, points: Any) -> list[dict[str, float | str]]:
+    return _snow_cells(_snodas_grid(data), points)
+
+
+def _snow_cells(grid, points):
+    grids, meta = grid
     results: list[dict[str, float | str]] = []
     for anchor, wanted_lat, wanted_lon in points:
         col = int(round((wanted_lon - meta["x0"]) / meta["dx"]))
@@ -1334,27 +1358,97 @@ class NoaaNohrscSnow(CoordinateQueryable, LiveDevice):
         day = max(days)
         return f"SNODAS_{day}.tar", day
 
-    def sample(self) -> dict[str, float]:
+    _snow = None
+    _bootstrap = Path("/opt/gaia-snodas")
+    _max_archive = 64 * 1024 * 1024
+    timeout = 60.0
+
+    @staticmethod
+    def _check_day(day):
+        observed = datetime.strptime(day, "%Y%m%d").replace(tzinfo=timezone.utc)
+        if not timedelta(0) <= datetime.now(timezone.utc) - observed < timedelta(days=3):
+            raise DeviceOffline("SNODAS date outside freshness window")
+
+    def _download_grid(self):
         now = datetime.now(timezone.utc)
+        index_url = self._index_url(now)
         try:
-            index_url = self._index_url(now)
             name, day = self._latest_name(self._fetch_text(index_url, max_chars=500_000))
         except DeviceOffline:
-            previous = datetime.fromtimestamp(now.timestamp() - 32 * 86400, timezone.utc)
-            index_url = self._index_url(previous)
+            if now.day > 3:
+                raise
+            index_url = self._index_url(now.replace(day=1) - timedelta(days=1))
             name, day = self._latest_name(self._fetch_text(index_url, max_chars=500_000))
-        archive_url = f"{index_url}{name}"
-        require_approved_source(self.policy_id).require_endpoint(archive_url)
-        rows = parse_snodas_tar(
-            self._fetch_bytes(archive_url, max_bytes=8_000_000),
-            ((self.device_id, self.latitude, self.longitude),),
-        )
+        self._check_day(day)
+        url = index_url + name
+        require_approved_source(self.policy_id).require_endpoint(url)
+        body = self._fetch_bytes(url, max_bytes=self._max_archive)
+        return _snodas_grid(body, day), day, self.clock.iso()
+
+    def _load_grid(self):
+        try:
+            with source_budget(90):
+                return self._download_grid()
+        except (DeviceOffline, ValueError) as exc:
+            # An optional immutable release seed is the same NSIDC archive.
+            # Never refresh its timestamp or replace a newer live grid with it.
+            previous = self._snow.current
+            if previous is not None:
+                _, (_, day, _) = previous
+                self._check_day(day)
+                raise DeviceOffline("SNODAS refresh unavailable") from exc
+            seeds = sorted(self._bootstrap.glob("SNODAS_????????.tar"))
+            if not seeds:
+                raise DeviceOffline("SNODAS archive unavailable") from exc
+            seed = seeds[-1]
+            day = seed.stem.split("_")[1]
+            self._check_day(day)
+            if not seed.is_file() or seed.is_symlink() or seed.stat().st_size > self._max_archive:
+                raise DeviceOffline("invalid SNODAS seed")
+            fetched = datetime.fromtimestamp(seed.stat().st_mtime, timezone.utc).isoformat()
+            return _snodas_grid(seed.read_bytes(), day), day, fetched
+
+    @staticmethod
+    def share_snapshot(devices):
+        if not devices:
+            return
+        # The grid is independent of request coordinates. Only sample a cell
+        # inside the caller's coordinate gate after the full grid is available.
+        cache = WarmSnapshot(devices[0]._load_grid, refresh_s=3600, expire_s=72 * 3600)
+        cache.refresh.timeout_s = 0.6
+        cache.refresh.cooldown_s = 600
+        for device in devices:
+            device._snow = cache
+
+    def prime_catalog(self):
+        if self._snow is None:
+            self.share_snapshot([self])
+        self._snow.prime()
+        return self._snow.refresh
+
+    def read_pause(self):
+        if self._snow is not None:
+            self._snow.prime()
+
+    def _cell(self, grid, day):
+        self._check_day(day)
+        rows = _snow_cells(grid, ((self.device_id, self.latitude, self.longitude),))
         if not rows:
             raise DeviceOffline(f"{self.device_id}: NOHRSC returned no snow grid cell")
         values = rows[0]
         values["snow_observation_yyyymmdd"] = float(day)
         return {key: float(value) for key, value in values.items()
                 if key != "anchor" and value is not None}
+
+    def sample(self):
+        grid, day, _ = self._download_grid() if self._snow is None else self._snow.get()
+        return self._cell(grid, day)
+
+    def read(self):
+        if self._snow is None:
+            return super().read()
+        grid, day, fetched = self._snow.get()
+        return self._attest_sample(self._cell(grid, day), fetched)
 
 
 _ARCTIC_ICE_POINTS = (

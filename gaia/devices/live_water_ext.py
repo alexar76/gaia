@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from gaia.devices._live_base import _FT_TO_M, LiveDevice, _num
+from gaia.devices._catalog_refresh import FixedFeed
 from gaia.devices.base import DeviceOffline
 from gaia.source_policy import require_approved_source
 
@@ -98,10 +100,18 @@ class NwsRiverForecast(LiveDevice):
         }
 
 
-class EaTideGauge(LiveDevice):
+class EaTideGauge(FixedFeed, LiveDevice):
     """Fifteen-minute measured coastal mean, on the Ordnance Datum at Newlyn."""
 
     model = "GAIA-TIDE (UK Environment Agency)"
+    # These 15-minute means can take over 12 seconds to publish. Allow a
+    # slow background GET without occupying the air station workers.
+    _load_slots = threading.BoundedSemaphore(3)
+    _load_budget_s = 45
+    timeout = 42.0
+    _refresh_s = 300
+    _expire_s = 900
+    max_json_bytes = 256_000
     policy_id = "ea_tide_gauge"
     fields = {
         "water_level_maod": "mAOD",

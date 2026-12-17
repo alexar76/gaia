@@ -206,8 +206,10 @@ def _prime_sources(runtime, *, grace_s=25.0):
     """
     from gaia.devices.live import USGSRiverGauge
     from gaia.devices.live_p0 import ArgoFloat
+    from gaia.devices.live_p4 import NoaaNohrscSnow
 
     devices = list(runtime.fleet.devices())
+    NoaaNohrscSnow.share_snapshot([d for d in devices if isinstance(d, NoaaNohrscSnow)])
     USGSRiverGauge.share_snapshot([d for d in devices if isinstance(d, USGSRiverGauge)])
     refreshes = []
     for device in devices:

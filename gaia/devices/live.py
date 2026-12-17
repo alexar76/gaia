@@ -39,7 +39,7 @@ from typing import Any
 import httpx
 
 from gaia.clock import SimClock
-from gaia.devices._catalog_refresh import CatalogRefresh, WarmSnapshot
+from gaia.devices._catalog_refresh import CatalogRefresh, FixedFeed, WarmSnapshot
 from gaia.devices.base import DeviceOffline, VirtualDevice
 # Re-exported: eight modules and the test suite import these FROM here, so the split
 # must not move the public surface. _live_base holds the base class and coercion
@@ -178,7 +178,7 @@ class OpenSenseMapBox(LiveDevice):
 # ── OGC SensorThings ──────────────────────────────────────────────────────────
 
 
-class SensorThingsDatastream(LiveDevice):
+class SensorThingsDatastream(FixedFeed, LiveDevice):
     """OGC SensorThings API v1.1 — one Observation per configured Datastream."""
 
     model = "GAIA-STA (OGC SensorThings relay)"
@@ -205,7 +205,14 @@ class SensorThingsDatastream(LiveDevice):
             return None
         return _num(values[0].get("result"))
 
-    def sample(self) -> dict[str, float]:
+    max_json_bytes = 256_000
+
+    def _station_values(self, data):
+        if not data:
+            raise DeviceOffline(f"{self.device_id}: no SensorThings observation")
+        return data
+
+    def _station_data(self):
         out: dict[str, float] = {}
         for ds_id, gaia_field in self.datastreams.items():
             url = (f"{self.base_url}/Datastreams({ds_id})/Observations"

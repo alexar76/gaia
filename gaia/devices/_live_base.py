@@ -259,7 +259,7 @@ def bounded_fetch(fetch, *args):
         raise DeviceOffline("upstream read deadline exceeded") from None
 
 
-def independent_pages(fetch, items):
+def independent_pages(fetch, items, *, slots=None):
     """Small, ordered batches of independent public GETs with one deadline.
 
     Keep pagination within each query serial. Joining the coordinators here
@@ -267,14 +267,15 @@ def independent_pages(fetch, items):
     """
     if len(items) == 1:
         return [fetch(items[0])]
-    if not _batch_slots.acquire(blocking=False):
+    slots = _batch_slots if slots is None else slots
+    if not slots.acquire(blocking=False):
         raise DeviceOffline("upstream batch capacity reached")
     try:
         with ThreadPoolExecutor(max_workers=3, thread_name_prefix="gaia-pages") as pool:
             jobs = [pool.submit(copy_context().run, fetch, item) for item in items]
             return [job.result() for job in jobs]
     finally:
-        _batch_slots.release()
+        slots.release()
 
 
 class LiveDevice(VirtualDevice):
@@ -288,6 +289,7 @@ class LiveDevice(VirtualDevice):
 
     # Some older relays return national inventories. Small station feeds override this.
     max_json_bytes = 64 * 1024 * 1024
+    accepted_statuses = (200,)
 
     def _read_body(self, url: str, max_bytes: int) -> tuple[bytes, str]:
         headers = {"User-Agent": _UA, "Accept-Encoding": "identity", **(self.headers or {})}
@@ -303,7 +305,7 @@ class LiveDevice(VirtualDevice):
         try:
             with httpx.stream("GET", url, headers=headers,
                               timeout=timeout, follow_redirects=False) as response:
-                if response.status_code != 200:
+                if response.status_code not in self.accepted_statuses:
                     raise DeviceOffline(f"{self.device_id}: upstream HTTP {response.status_code}")
                 encoding = response.headers.get("content-encoding", "identity").strip().lower()
                 if encoding not in ("", "identity", "gzip"):

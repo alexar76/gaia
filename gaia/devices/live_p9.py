@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
-import httpx
-
 from gaia.clock import SimClock
+from gaia.devices._catalog_refresh import FixedFeed
+from gaia.devices._live_base import independent_pages
 from gaia.devices.base import DeviceOffline
 from gaia.devices.live import LiveDevice, _env, _num
 from gaia.source_policy import require_approved_source
@@ -71,7 +72,7 @@ def _latest_obs(payload: Any) -> tuple[float | None, float | None, float | None,
     return newest[1], newest[0], newest[2], newest[3]
 
 
-class HubEauRiver(LiveDevice):
+class HubEauRiver(FixedFeed, LiveDevice):
     """Hub'Eau hydrométrie point gauge — France, Etalab Open Licence 2.0."""
 
     model = "GAIA-RIVER (Hub'Eau)"
@@ -116,26 +117,11 @@ class HubEauRiver(LiveDevice):
         policy.require_endpoint(self._q_url)
         policy.require_endpoint(self._h_url)
 
-    def _fetch(self, url: str) -> Any:
-        """Hub'Eau often answers 206 Partial Content for cursor pages — treat as OK."""
-        from gaia.devices._live_base import _UA
-        from gaia.devices._policy import _assert_url_allowed
-
-        url = _assert_url_allowed(url)
-        headers = {"User-Agent": _UA, **(self.headers or {})}
-        try:
-            resp = httpx.get(url, headers=headers, timeout=self.timeout, follow_redirects=False)
-            if resp.status_code not in (200, 206):
-                raise DeviceOffline(
-                    f"{self.device_id}: upstream HTTP {resp.status_code}"
-                )
-            return resp.json()
-        except DeviceOffline:
-            raise
-        except (httpx.HTTPError, ValueError) as exc:
-            raise DeviceOffline(
-                f"{self.device_id}: upstream unreachable ({type(exc).__name__})"
-            ) from exc
+    # Cursor pages may use 206 even for a complete one-row observation.
+    accepted_statuses = (200, 206)
+    max_json_bytes = 256_000
+    _load_slots = threading.BoundedSemaphore(3)
+    _pair_slots = threading.BoundedSemaphore(3)
 
     def map(self, payload: Any) -> dict[str, float | None]:
         q_payload, h_payload = payload if isinstance(payload, tuple) and len(payload) == 2 else ({}, {})
@@ -163,17 +149,15 @@ class HubEauRiver(LiveDevice):
             "longitude": lon,
         }
 
-    def sample(self) -> dict[str, float]:
-        q_payload = h_payload = {}
-        try:
-            q_payload = self._fetch(self._q_url)
-        except DeviceOffline:
-            pass
-        try:
-            h_payload = self._fetch(self._h_url)
-        except DeviceOffline:
-            pass
-        return {k: v for k, v in self.map((q_payload, h_payload)).items() if v is not None}
+    def _station_data(self):
+        def fetch_one(url):
+            try:
+                return self._fetch(url)
+            except DeviceOffline:
+                return None
+
+        # A gauge can publish only one of discharge and stage.
+        return tuple(independent_pages(fetch_one, [self._q_url, self._h_url], slots=self._pair_slots))
 
 
 class EhydRiver(LiveDevice):
