@@ -46,8 +46,9 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _now_riga() -> str:
-    return (datetime.now(timezone.utc) + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S")
+def _now_lvgmc() -> str:
+    # LVGMC writes DATETIME in UTC without a zone.
+    return datetime.now(timezone.utc).strftime("%Y.%m.%d %H:%M:%S")
 
 
 def _now_kst() -> str:
@@ -159,7 +160,7 @@ def test_lvgmc_weather_map(tmp_path):
         "lv-wx-riga-01", SimClock(realtime=True),
         station=station, latitude=lat, longitude=lon, key_dir=str(tmp_path),
     )
-    when = _now_riga()
+    when = _now_lvgmc()
     mapped = dev.map([
         {"STATION_ID": station, "ABBREVIATION": "TDRY", "DATETIME": when, "VALUE": "16.4"},
         {"STATION_ID": station, "ABBREVIATION": "RLH", "DATETIME": when, "VALUE": "72"},
@@ -191,7 +192,7 @@ def test_lvgmc_hydro_map(tmp_path):
         "lv-hydro-riga-01", SimClock(realtime=True),
         station=station, latitude=lat, longitude=lon, key_dir=str(tmp_path),
     )
-    when = _now_riga()
+    when = _now_lvgmc()
     mapped = dev.map([
         {"STATION_ID": station, "ABBREVIATION": "LIMEN", "DATETIME": when, "VALUE": "182"},
         {"STATION_ID": station, "ABBREVIATION": "WTEMD", "DATETIME": when, "VALUE": "11.4"},

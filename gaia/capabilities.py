@@ -145,7 +145,9 @@ class GatewayRuntime:
             self.clock.advance(self.tick_s)
         from gaia.devices._live_base import source_budget
 
-        with source_budget():
+        device = self.fleet.get(device_id)
+        budget = float(getattr(device, "read_budget_s", 6.0) or 6.0)
+        with source_budget(budget):
             return self.fleet.read(device_id)
 
     def warm_up(self, readings_per_device: int = 40) -> None:
@@ -199,6 +201,12 @@ _SOURCE_READ_CAPABILITIES = {
     "uba_de_air": "gaia.air.read@v1",
     "chmi_air": "gaia.air.read@v1",
     "syke_hydrology": "gaia.river.read@v1",
+    "tfl_line_status": "gaia.line.status.read@v1",
+    "arso_weather": "gaia.weather.read@v1",
+    "dhmz_weather": "gaia.weather.read@v1",
+    "elia_grid_load": "gaia.grid.load.read@v1",
+    "mimit_fuel_prices": "gaia.fuel.price.read@v1",
+    "dwd_pollen_danger": "gaia.pollen.danger.read@v1",
     "autobahn_de": "gaia.road.events.read@v1",
     "trafikverket_road": "gaia.road.read@v1",
     "nve_varsom": "gaia.avalanche.read@v1",
@@ -1121,6 +1129,8 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
                         "at-wx-*-01 (CC BY 4.0), Lithuania lt-wx-*-01 (CC BY-SA 4.0), "
                         "Latvia lv-wx-*-01 (CC0-1.0), JMA AMeDAS jp-wx-*-01 "
                         "(Public Data License), CHMU cz-wx-*-01 (CC BY 4.0), "
+                        "ARSO si-wx-*-01 (Source: ARSO; station obs, not rivers), "
+                        "DHMZ hr-wx-*-01 (Open Licence Croatia; current obs, not forecast), "
                         "or KMA kr-wx-*-01 "
                         "(Public Nuri Type 1; needs GAIA_KMA_SERVICE_KEY) when live. "
                         "Demo-site simulators ws-01/ws-02 answer only to their device_id "
@@ -1680,18 +1690,20 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
         ))
 
     from gaia.devices.live_alpine import SlfAvalanche, VarsomAvalanche
+    from gaia.devices.live_open_eu import DwdPollenDanger, EliaGridLoad, MimitFuelPrices, TflLineStatus
     from gaia.devices.live_travel import CbsaBorderWait, CbpBorderWait, FaaAirportStatus, FrFuelPrices
 
     def _ids_of(*types: type) -> tuple[str, ...]:
         return tuple(d.device_id for d in runtime.fleet.devices() if isinstance(d, types))
 
-    fuel_ids = _ids_of(FrFuelPrices)
+    fuel_ids = _ids_of(FrFuelPrices, MimitFuelPrices)
     if fuel_ids:
         caps.append(Capability(
             capability_id="gaia.fuel.price.read@v1",
-            description="Pump prices in France from the national Prix des carburants feed (DGCCRF, Licence "
-                        "Ouverte 2.0): median and lowest price in EUR per litre for diesel, E10 and SP98 among "
-                        "stations within 5 km of a city centre, counting prices updated in the last 7 days. "
+            description="Pump prices from national open feeds: France Prix des carburants (DGCCRF, Licence "
+                        "Ouverte 2.0) median and lowest diesel, E10 and SP98; Italy MIMIT official daily "
+                        "extract (IODL 2.0) median and lowest Gasolio and Benzina. Stations within 5 km of a "
+                        "city centre, prices updated in the last 7 days, EUR per litre. "
                         f"Select {', '.join(fuel_ids)}. Default device_id={fuel_ids[0]}. Ed25519-attested.",
             handler=_read_handler(runtime, fuel_ids[0], allowed_devices=fuel_ids),
             product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
@@ -1838,6 +1850,38 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
             handler=_read_handler(runtime, pollen_ids[0], allowed_devices=pollen_ids),
             product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
             price_per_call_usd=0.001, p50_latency_ms=300,
+        ))
+    line_ids = _ids_of(TflLineStatus)
+    if line_ids:
+        caps.append(Capability(
+            capability_id="gaia.line.status.read@v1",
+            description="TfL Unified API live line status for a named London rail line (Open Government Licence). "
+                        "Severity 10 is Good Service; a lower number is worse. Status ≠ weather and not a train "
+                        f"position. Select {', '.join(line_ids)}. Default device_id={line_ids[0]}. Ed25519-attested.",
+            handler=_read_handler(runtime, line_ids[0], allowed_devices=line_ids),
+            product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
+            price_per_call_usd=0.002, p50_latency_ms=300,
+        ))
+    load_ids = _ids_of(EliaGridLoad)
+    if load_ids:
+        caps.append(Capability(
+            capability_id="gaia.grid.load.read@v1",
+            description="Elia ods002 measured Belgian total load in MW (CC BY 4.0). Measured demand, never CO₂ "
+                        f"intensity. Select {', '.join(load_ids)}. Default device_id={load_ids[0]}. Ed25519-attested.",
+            handler=_read_handler(runtime, load_ids[0], allowed_devices=load_ids),
+            product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
+            price_per_call_usd=0.001, p50_latency_ms=200,
+        ))
+    danger_ids = _ids_of(DwdPollenDanger)
+    if danger_ids:
+        caps.append(Capability(
+            capability_id="gaia.pollen.danger.read@v1",
+            description="DWD Pollenflug-Gefahrenindex for a German part-region (CC BY 4.0): forecast danger "
+                        "index 0–3 by taxon. Index ≠ station grain counts (those are gaia.pollen.read@v1). "
+                        f"Select {', '.join(danger_ids)}. Default device_id={danger_ids[0]}. Ed25519-attested.",
+            handler=_read_handler(runtime, danger_ids[0], allowed_devices=danger_ids),
+            product_id=product, input_schema=_DEVICE_IN, output_schema=_READING_OUT,
+            price_per_call_usd=0.001, p50_latency_ms=250,
         ))
     rail_ids = tuple(device_id for device_id in ("fintraffic-rail-01", "entur-rail-vyg-01") if _has(device_id))
     if rail_ids:

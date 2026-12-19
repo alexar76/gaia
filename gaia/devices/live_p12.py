@@ -53,7 +53,6 @@ _SAFE_KR = re.compile(r"^[0-9]{3}$")
 _SAFE_SECRET = re.compile(r"^[A-Za-z0-9._:~+/%-]{8,512}$")
 _MAX_AGE_S = 6 * 3600
 _CACHE_TTL_S = 120.0
-_RIGA_TZ = timezone(timedelta(hours=3))  # EEST in September; naive LVGMC clocks are local.
 
 _CACHE: dict[str, tuple[float, Any]] = {}
 _CACHE_LOCK = threading.Lock()
@@ -490,7 +489,7 @@ class LvgmcWeather(LiveDevice):
             wind, _ = _lv_latest(rows, self.station, "HWNDS")
         if not t_when:
             raise DeviceOffline(f"{self.device_id}: LVGMC no DATETIME for {self.station}")
-        _reject_stale(self.device_id, t_when, label="LVGMC", naive_tz=_RIGA_TZ)
+        _reject_stale(self.device_id, t_when, label="LVGMC")  # LVGMC DATETIME is UTC without a zone
         temperature = _scale_obs(temp, kind="temp")
         humidity = rh
         pressure = _scale_obs(pres, kind="pressure")
@@ -548,7 +547,7 @@ class LvgmcRiver(LiveDevice):
         stamp = when or t_when
         if not stamp:
             raise DeviceOffline(f"{self.device_id}: LVGMC hydro no DATETIME for {self.station}")
-        _reject_stale(self.device_id, stamp, label="LVGMC hydro", naive_tz=_RIGA_TZ)
+        _reject_stale(self.device_id, stamp, label="LVGMC hydro")  # LVGMC DATETIME is UTC without a zone
         gage = _scale_obs(level, kind="level")
         if gage is None and temp is None:
             raise DeviceOffline(f"{self.device_id}: LVGMC hydro no H/T for {self.station}")

@@ -285,5 +285,11 @@ ATLAS 组合 SKU 在 crawl peer `atlas.modelmarket.dev` 后出现。
 | SLF 雪崩公报 | `gaia.avalanche.read@v1` · `slf-aval-*` (12) | `avalanche` | 瑞士十二个预警区显示当前公报中的最高危险等级，采用欧洲 1 至 5 级标准。点位在区域中心。读数在公报结束时失效。 | [WSL SLF · CC BY 4.0](https://www.slf.ch/en/services-and-products/slf-data-service/) |
 | SLF IMIS 雪深站 | `gaia.snow.read@v1` · `slf-snow-*` (12) | `snow` | 十二个高山自动站报告实测雪深和 30 分钟平均气温。数据未经审核。观测在三小时后失效。 | [WSL SLF · CC BY 4.0](https://www.slf.ch/en/services-and-products/slf-data-service/) |
 | Energinet 电网碳强度 | `gaia.grid.read@v1` · `dk-grid-dk1-01`, `dk-grid-dk2-01` | `grid` | 丹麦两个电价区显示电力的二氧化碳排放量，单位为克每千瓦时，分辨率五分钟，采用 Energinet 的计算方法。观测在 45 分钟后失效。 | [Energinet · CC BY 4.0](https://www.energidataservice.dk/support-service) |
+| TfL 线路状态 | `gaia.line.status.read@v1` · `tfl-status-*` (20) | `line_status` | 二十条伦敦线路显示 TfL 状态。10 表示 Good Service。状态≠天气，也不是列车位置。 | [TfL · OGL](https://api.tfl.gov.uk/) |
+| ARSO 斯洛文尼亚天气 | `gaia.weather.read@v1` · `si-wx-*-01` (12) | `weather` | 十二个斯洛文尼亚测站报告现场观测。Source: ARSO。测站天气，不是 ARSO 河流水位。 | [ARSO](https://meteo.arso.gov.si/) |
+| DHMZ 克罗地亚天气 | `gaia.weather.read@v1` · `hr-wx-*-01` (12) | `weather` | 十二个克罗地亚测站报告当前观测。Open Licence Croatia。不是预报。 | [DHMZ](https://vrijeme.hr/) |
+| Elia 实测电网负荷 | `gaia.grid.load.read@v1` · `elia-load-01` | `grid_load` | 比利时实测总负荷，单位 MW，来自 Elia ods002。负荷≠二氧化碳。 | [Elia · CC BY 4.0](https://opendata.elia.be/) |
+| 意大利 MIMIT 油价 | `gaia.fuel.price.read@v1` · `it-fuel-*` (12) | `fuel_price` | 十二个意大利城市显示官方每日摘录中市中心 5 公里内 Gasolio 与 Benzina 的中位价与最低价。IODL 2.0。与法国相同的 7 天窗口。 | [MIMIT · IODL 2.0](https://www.mimit.gov.it/) |
+| DWD 花粉危险指数 | `gaia.pollen.danger.read@v1` · `dwd-pollen-*` (27) | `pollen_danger` | 德国二十七个分区显示预报危险指数 0–3。指数≠花粉粒计数。 | [DWD · CC BY 4.0](https://opendata.dwd.de/) |
 
 不列颠哥伦比亚省数据附有署名“Contains information licensed under the Open Government Licence – British Columbia.”。澳大利亚浮标数据附有署名“Data was sourced from Australia’s Integrated Marine Observing System (IMOS) - IMOS is enabled by the National Collaborative Research Infrastructure Strategy (NCRIS)”。

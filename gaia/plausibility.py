@@ -212,7 +212,18 @@ PHYSICS: dict[str, FieldPhysics] = {
         f"{stem}{suffix}_eur_l": FieldPhysics(0.3, 5.0, 4.7, None, 0.001, z_check=False)
         for stem in ("diesel", "petrol_e10", "petrol_sp98") for suffix in ("", "_min")
     },
-    "fuel_station_count": FieldPhysics(1.0, 100.0, 100.0, None, 1.0, z_check=False),
+    "fuel_station_count": FieldPhysics(1.0, 500.0, 500.0, None, 1.0, z_check=False),
+    **{
+        f"{stem}{suffix}_eur_l": FieldPhysics(0.3, 5.0, 4.7, None, 0.001, z_check=False)
+        for stem in ("petrol_benzina",) for suffix in ("", "_min")
+    },
+    "line_status_severity": FieldPhysics(0.0, 20.0, 20.0, None, 1.0, z_check=False),
+    "line_disrupted": FieldPhysics(0.0, 1.0, 1.0, None, 1.0, z_check=False),
+    "pollen_danger_index": FieldPhysics(0.0, 3.0, 3.0, None, 1.0, z_check=False),
+    **{
+        f"pollen_danger_{stem}": FieldPhysics(0.0, 3.0, 3.0, None, 1.0, z_check=False)
+        for stem in ("birch", "grass", "alder", "hazel", "ash", "mugwort", "ragweed", "rye")
+    },
     # FAA airport programs
     "delay_program_active": FieldPhysics(0.0, 1.0, 1.0, None, 1.0, z_check=False),
     "ground_stop": FieldPhysics(0.0, 1.0, 1.0, None, 1.0, z_check=False),

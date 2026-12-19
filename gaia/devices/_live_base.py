@@ -141,7 +141,10 @@ _FIELD_UNITS: dict[str, str] = {
     "horizon_end_unix": "s",
     "resolution_min": "min",
     # Travel conditions and avalanche bulletins
-    **{f"{stem}{suffix}_eur_l": "EUR/L" for stem in ("diesel", "petrol_e10", "petrol_sp98") for suffix in ("", "_min")},
+    **{f"{stem}{suffix}_eur_l": "EUR/L" for stem in ("diesel", "petrol_e10", "petrol_sp98", "petrol_benzina") for suffix in ("", "_min")},
+    "line_status_severity": "level", "line_disrupted": "bool",
+    "pollen_danger_index": "index",
+    **{f"pollen_danger_{stem}": "index" for stem in ("birch", "grass", "alder", "hazel", "ash", "mugwort", "ragweed", "rye")},
     "fuel_station_count": "count",
     "delay_program_active": "bool", "ground_stop": "bool", "port_open": "bool",
     **{name: "min" for name in ("ground_delay_avg_min", "ground_delay_max_min", "arrival_delay_max_min",

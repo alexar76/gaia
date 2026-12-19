@@ -1140,6 +1140,12 @@ def build_live_fleet(clock: SimClock, key_dir: str = "data/devices") -> Fleet:
     if n_chmi_air:
         log.info("Registered %s ČHMÚ air LIVE relay(s)", n_chmi_air)
 
+    from gaia.devices.live_open_eu import register_open_eu_relays
+
+    n_open_eu = register_open_eu_relays(fleet, clock, key_dir=key_dir)
+    if n_open_eu:
+        log.info("Registered %s open-EU LIVE relay(s)", n_open_eu)
+
     from gaia.devices.live_p11 import register_p11_relays
 
     n_p11 = register_p11_relays(fleet, clock, key_dir=key_dir)

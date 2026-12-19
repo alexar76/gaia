@@ -191,6 +191,13 @@ ALLOWED_HOSTS = frozenset({
     "verkehr.autobahn.de",
     "api.trafikinfo.trafikverket.se",
     # ČHMÚ air already shares opendata.chmi.cz with chmi hydrology
+    # TfL line status, ARSO/DHMZ weather, Elia load, MIMIT fuel, DWD pollen (2026-12-19)
+    "api.tfl.gov.uk",
+    "meteo.arso.gov.si",
+    "vrijeme.hr",
+    "opendata.elia.be",
+    "www.mimit.gov.it",
+    "opendata.dwd.de",
 })
 
 # Backward-compatible private alias used throughout live.py / tests.

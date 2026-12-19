@@ -940,6 +940,55 @@ APPROVED_SOURCES: dict[str, SourcePolicy] = {
         ("opendata.chmi.cz",),
         licence_url="https://creativecommons.org/licenses/by/4.0/",
     ),
+    "tfl_line_status": SourcePolicy(
+        "tfl_line_status", "TfL Unified API line status", "Open Government Licence v3.0",
+        "TfL open data under the Open Government Licence may be reused commercially with attribution. "
+        "Live line status only — not weather and not a train position.",
+        "Powered by TfL Open Data. Contains OS data © Crown copyright and database rights. "
+        "Transport for London · Open Government Licence",
+        ("api.tfl.gov.uk",),
+        licence_url="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+    ),
+    "arso_weather": SourcePolicy(
+        "arso_weather", "ARSO Slovenia surface weather observations", "Source: ARSO",
+        "ARSO observations may be reused with attribution. In-situ station weather only; "
+        "distinct from the ARSO river gauges on www.arso.gov.si.",
+        "Source: ARSO",
+        ("meteo.arso.gov.si",),
+        licence_url="https://meteo.arso.gov.si/uploads/meteo/help/en/copyright.html",
+    ),
+    "dhmz_weather": SourcePolicy(
+        "dhmz_weather", "DHMZ Croatia current weather observations", "Open Licence Croatia",
+        "Croatian open data may be reused commercially with attribution. Current station "
+        "observations only — not a forecast.",
+        "DHMZ · Open Licence Croatia",
+        ("vrijeme.hr",),
+        licence_url="https://data.gov.hr/",
+    ),
+    "elia_grid_load": SourcePolicy(
+        "elia_grid_load", "Elia Belgian measured total load (ods002)", "CC BY 4.0",
+        "Elia Open Data may be reused commercially with attribution. Sell measured MW load only; "
+        "ods191 CO₂ NRT is empty and is not sold.",
+        "Elia · ods002 measured total load · CC BY 4.0",
+        ("opendata.elia.be",),
+        licence_url="https://creativecommons.org/licenses/by/4.0/",
+    ),
+    "mimit_fuel_prices": SourcePolicy(
+        "mimit_fuel_prices", "Italy MIMIT Osservatorio prezzi carburanti", "IODL 2.0",
+        "Italian Open Data Licence 2.0 permits commercial reuse with attribution. Official daily "
+        "extract of pump prices.",
+        "MIMIT · Osservatorio prezzi carburanti · IODL 2.0",
+        ("www.mimit.gov.it",),
+        licence_url="https://www.dati.gov.it/iodl/2.0/",
+    ),
+    "dwd_pollen_danger": SourcePolicy(
+        "dwd_pollen_danger", "DWD Pollenflug-Gefahrenindex", "CC BY 4.0",
+        "DWD open data may be reused commercially with attribution. Forecast danger index 0–3, "
+        "not station grain counts.",
+        "Deutscher Wetterdienst · Pollenflug-Gefahrenindex · CC BY 4.0",
+        ("opendata.dwd.de",),
+        licence_url="https://www.dwd.de/DE/service/copyright/copyright_node.html",
+    ),
 }
 
 

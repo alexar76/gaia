@@ -2,7 +2,8 @@
 
 Dataset ``40d80be5-0c09-47c4-80f3-fad4bec19f33``: meteo/hidro operative CSV +
 ``meteo_stacijas.csv`` / ``hidro_stacijas.csv`` for WGS84 (GEOGR2/GEOGR1). Fail closed
-if DATETIME is older than 6 h (naive timestamps interpreted as Europe/Riga local).
+if DATETIME is older than 6 h. LVGMC writes DATETIME in UTC without a zone (checked against
+the file on 2026-12-18), so naive timestamps are read as UTC.
 
 Self-contained so sibling P12 agents can merge without editing this file.
 """
@@ -15,7 +16,7 @@ import logging
 import re
 import threading
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from typing import Any
 
 from gaia.clock import SimClock
@@ -28,7 +29,6 @@ log = logging.getLogger("gaia.devices.live_p12_lv")
 _SAFE_LV = re.compile(r"^[A-Za-z0-9]{4,16}$")
 _MAX_AGE_S = 6 * 3600
 _CACHE_TTL_S = 120.0
-_RIGA_TZ = timezone(timedelta(hours=3))
 
 _DATASET = "40d80be5-0c09-47c4-80f3-fad4bec19f33"
 _BASE = f"https://data.gov.lv/dati/dataset/{_DATASET}/resource"
@@ -218,7 +218,7 @@ class LvgmcWeather(LiveDevice):
             wind, _ = _lv_latest(rows, self.station, "HWNDS")
         if not t_when:
             raise DeviceOffline(f"{self.device_id}: LVGMC no DATETIME for {self.station}")
-        _reject_stale(self.device_id, t_when, label="LVGMC", naive_tz=_RIGA_TZ)
+        _reject_stale(self.device_id, t_when, label="LVGMC")
         temperature = _scale_obs(temp, kind="temp")
         humidity = rh
         pressure = _scale_obs(pres, kind="pressure")
@@ -276,7 +276,7 @@ class LvgmcRiver(LiveDevice):
         stamp = when or t_when
         if not stamp:
             raise DeviceOffline(f"{self.device_id}: LVGMC hydro no DATETIME for {self.station}")
-        _reject_stale(self.device_id, stamp, label="LVGMC hydro", naive_tz=_RIGA_TZ)
+        _reject_stale(self.device_id, stamp, label="LVGMC hydro")
         gage = _scale_obs(level, kind="level")
         if gage is None and temp is None:
             raise DeviceOffline(f"{self.device_id}: LVGMC hydro no H/T for {self.station}")

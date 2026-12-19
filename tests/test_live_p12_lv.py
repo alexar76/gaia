@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -110,6 +110,39 @@ def test_lvgmc_hydro_map(tmp_path):
         {"STATION_ID": "HD073810", "ABBREVIATION": "WTEMD", "DATETIME": now, "VALUE": "14.2"},
     ])
     assert abs(mapped["gage_height_m"] - 1.25) < 1e-9
+
+
+def _lvgmc_hours_ago(hours: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y.%m.%d %H:%M:%S")
+
+
+def test_lvgmc_datetime_is_utc(tmp_path):
+    """LVGMC DATETIME is UTC: a reading 4 h old is fresh, one 7 h old is stale.
+
+    Read as UTC+3, the 4 h reading would count as 7 h old and the station would go offline.
+    """
+    dev = LvgmcRiver(
+        "lv-hydro-riga-01", SimClock(realtime=True),
+        station="HD073810", latitude=57.03, longitude=24.13, key_dir=str(tmp_path),
+    )
+    fresh = _lvgmc_hours_ago(4)
+    mapped = dev.map([
+        {"STATION_ID": "HD073810", "ABBREVIATION": "LIMEN", "DATETIME": fresh, "VALUE": "125"},
+    ])
+    assert abs(mapped["gage_height_m"] - 1.25) < 1e-9
+    stale = _lvgmc_hours_ago(7)
+    with pytest.raises(DeviceOffline):
+        dev.map([
+            {"STATION_ID": "HD073810", "ABBREVIATION": "LIMEN", "DATETIME": stale, "VALUE": "125"},
+        ])
+    weather = LvgmcWeather(
+        "lv-wx-riga-01", SimClock(realtime=True),
+        station="RIGASLU", latitude=56.95, longitude=24.10, key_dir=str(tmp_path),
+    )
+    mapped = weather.map([
+        {"STATION_ID": "RIGASLU", "ABBREVIATION": "TDRY", "DATETIME": fresh, "VALUE": "-1.5"},
+    ])
+    assert mapped["temperature_c"] == -1.5
 
 
 def test_p12_lv_mesh_counts():
