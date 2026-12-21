@@ -16,6 +16,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from oracle_core.metrics import Metrics
@@ -71,6 +72,11 @@ class Capability:
     global_cpu_budget_ms_per_min: float | None = None
     # Expiry of the current observation, in Unix seconds. None from the callback means offline.
     available_until: Callable[[], float | None] | None = None
+    # Sample requests a buyer might make that this capability answers, written by its publisher (2-5 plain-text
+    # strings of 3-160 characters). Published as `representative_queries`: hubs rank search by them and Agentic
+    # Resource Discovery registries index by them (aimarket-protocol spec §3.1). OracleSpec.representative_queries
+    # supplies them for a whole oracle from one file instead.
+    representative_queries: list[str] = field(default_factory=list)
 
     def estimate_cost_ms(self, input_data: dict[str, Any]) -> float:
         """Cost of this input in CPU-ms, or 1.0 for a capability that declares none.
@@ -117,6 +123,8 @@ class Capability:
             out["cpu_budget_ms_per_min"] = self.cpu_budget_ms_per_min
         if self.global_cpu_budget_ms_per_min is not None:
             out["global_cpu_budget_ms_per_min"] = self.global_cpu_budget_ms_per_min
+        if self.representative_queries:
+            out["representative_queries"] = list(self.representative_queries)
         if self.available_until is not None:
             expiry = self.available_until()
             out["available_until"] = (
@@ -137,6 +145,8 @@ class OracleSpec:
     signing_key_path: str = "data/signing_key"
     version: str = "0.1.0"
     related: list[str] = field(default_factory=list)
+    # capability_id -> sample requests, for capabilities that do not set their own (load_representative_queries).
+    representative_queries: dict[str, list[str]] = field(default_factory=dict)
 
     def capability(self, capability_id: str) -> Capability:
         for c in self.capabilities:
@@ -174,6 +184,8 @@ class Protocol:
     def _tool_with_metrics(self, cap: Capability) -> dict[str, Any]:
         tool = cap.tool()
         cid = cap.capability_id
+        if "representative_queries" not in tool and self.spec.representative_queries.get(cid):
+            tool["representative_queries"] = list(self.spec.representative_queries[cid])
         observed = self.metrics.count(cid)
         p50 = self.metrics.p50_latency_ms(cid)
         sr = self.metrics.success_rate(cid)
@@ -263,3 +275,17 @@ class Protocol:
             "provenance": {"source": self.spec.product_id, "timestamp": timestamp, "input_hash": input_hash(input_data)},
             "receipt": receipt,
         }
+
+
+def load_representative_queries(path: str | Path) -> dict[str, list[str]]:
+    """capability_id -> sample requests from a JSON file ({"<capability_id>": ["…", …], "_about": "…"}); keys
+    starting with "_" are notes. A missing file gives {}: the field is optional, and an oracle without it still
+    federates. Each list is kept as written, at most five strings; a hub cleans what it republishes."""
+    import json
+
+    file = Path(path)
+    if not file.is_file():
+        return {}
+    data = json.loads(file.read_text(encoding="utf-8"))
+    return {k: [str(q) for q in v][:5] for k, v in data.items()
+            if not k.startswith("_") and isinstance(v, list)}

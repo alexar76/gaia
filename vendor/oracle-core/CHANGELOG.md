@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-21
+
+- `Capability.representative_queries` and `OracleSpec.representative_queries` (with
+  `load_representative_queries(path)`): sample requests a buyer might make, published on each manifest tool as
+  `representative_queries` (aimarket-protocol spec §3.1). Hubs rank search by them; Agentic Resource Discovery
+  registries index by them. A capability without them publishes no key, so existing manifests are unchanged.
+
 ## [0.6.4] - 2026-10-29
 
 ### Changed

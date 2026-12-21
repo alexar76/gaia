@@ -221,3 +221,31 @@ async def test_the_hub_can_verify_an_oracle_manifest_signature(tmp_path):
     assert hub_signer.verify_manifest_signature(manifest, oracle_key), (
         "the hub rejects this oracle's manifest — the canonical forms have diverged again"
     )
+
+
+def test_sample_requests_are_published_from_the_capability_or_the_spec_file(tmp_path):
+    """representative_queries (aimarket-protocol spec §3.1): a capability's own list wins; otherwise the oracle's
+    file supplies it; a capability with neither publishes no key at all."""
+    import json
+
+    from oracle_core.protocol import Capability, OracleSpec, Protocol, load_representative_queries
+
+    path = tmp_path / "representative_queries.json"
+    path.write_text(json.dumps({"_about": "note", "o.b@v1": ["second request", "another one"]}))
+    queries = load_representative_queries(path)
+    assert queries == {"o.b@v1": ["second request", "another one"]}
+    assert load_representative_queries(tmp_path / "missing.json") == {}
+    spec = OracleSpec(
+        name="O", product_id="o", description="d", public_url="https://o.example", categories=[],
+        signing_key_path=str(tmp_path / "key"),
+        capabilities=[
+            Capability("o.a@v1", "A", lambda _: {}, representative_queries=["own request one", "own request two"]),
+            Capability("o.b@v1", "B", lambda _: {}),
+            Capability("o.c@v1", "C", lambda _: {}),
+        ],
+        representative_queries=queries,
+    )
+    tools = {t["capability_id"]: t for t in Protocol(spec).manifest()["tools"]}
+    assert tools["o.a@v1"]["representative_queries"] == ["own request one", "own request two"]
+    assert tools["o.b@v1"]["representative_queries"] == ["second request", "another one"]
+    assert "representative_queries" not in tools["o.c@v1"]

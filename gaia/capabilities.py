@@ -29,10 +29,12 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
 from oracle_core import Capability, OracleSpec
+from oracle_core.protocol import load_representative_queries
 
 from gaia import __version__
 from gaia.clock import SimClock
@@ -2364,4 +2366,6 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
         signing_key_path=os.environ.get("GAIA_SIGNING_KEY_PATH", "data/gaia_signing_key"),
         version=__version__,
         related=["aimarket-hub", "metis", "oracle-family"],
+        # Sample requests per capability, written by GAIA as their publisher (representative_queries.json).
+        representative_queries=load_representative_queries(Path(__file__).with_name("representative_queries.json")),
     )

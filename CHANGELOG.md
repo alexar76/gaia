@@ -2,6 +2,12 @@
 
 Notable changes to `aimarket-gaia-gateway`. Earlier releases: the git history.
 
+## 0.6.1 — 2026-12-21
+
+- Every capability publishes `representative_queries` in the v2 manifest (oracle_core 0.6.5,
+  `gaia/representative_queries.json`): two to five requests a buyer might make, written by GAIA. Hubs rank search by
+  them; Agentic Resource Discovery registries index by them. Requires aimarket-oracle-core 0.6.5.
+
 ## 0.6.0 — 2026-12-06
 
 ### Added
