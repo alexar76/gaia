@@ -55,7 +55,7 @@
   try {
     const saved = localStorage.getItem("gaia-owner-lang");
     if (saved && SUP.includes(saved)) lang = saved;
-    else { const n = (navigator.language || "en").slice(0, 2).toLowerCase(); if (SUP.includes(n)) lang = n; }
+    
   } catch (_) {}
   const t = (k) => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
 

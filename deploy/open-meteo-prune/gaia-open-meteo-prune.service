@@ -1,0 +1,12 @@
+[Unit]
+Description=Delete superseded Open-Meteo chunks from GAIA's weather volume
+ConditionPathIsDirectory=/var/lib/docker/volumes/gaia_open_meteo_data/_data
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/open-meteo-prune.py /var/lib/docker/volumes/gaia_open_meteo_data/_data --delete
+Nice=10
+ProtectSystem=strict
+ReadWritePaths=/var/lib/docker/volumes/gaia_open_meteo_data/_data
+PrivateNetwork=yes
+NoNewPrivileges=yes

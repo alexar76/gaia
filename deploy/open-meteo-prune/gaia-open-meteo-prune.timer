@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily clean-up of GAIA's weather volume
+
+[Timer]
+OnCalendar=*-*-* 01:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -33,14 +33,14 @@
 # Air quality and marine need their OWN models listed in GAIA_OM_SYNC_MODELS, or
 # those endpoints 404 and their GAIA pins stay offline.
 #
-# TEMPORAL RESOLUTION IS A TRAP, and it cost a deploy to find. `ecmwf_ifs025` alone is
-# 3-hourly (`temporal_resolution_seconds: 10800` in its own static/meta.json), so
-# /v1/forecast?current=... returns `null` for every field at any time that is not on a
-# 3-hour boundary — the API answers 200 with a well-formed body and no values, and GAIA
-# then marks every om-* pin offline. The hosted API never shows this because it blends
-# several models. Keep at least one HOURLY model (dwd_icon) in the set, and note that
-# `sync` SILENTLY SKIPS variable names a model does not carry: check that every variable
-# you asked for actually appears under /app/data/<model>/ before trusting the instance.
+# ASK FOR THE FORECAST MODEL BY NAME. The API's default blend answers 200 with `null` in every field when the
+# models it prefers are missing. `dwd_icon` used to fill it; Open-Meteo stopped updating that folder on
+# 2026-11-30, so it was dropped from the sync on 2026-12-22. GAIA asks for the blend first and then for
+# `models=ecmwf_ifs025` (gaia/gaia/devices/live_om.py). That model is 3-hourly, and asked for by name it is
+# interpolated: checked at 16:15 UTC. A hosted alternative to look at if DWD is wanted again:
+# `dwd_icon_global_native` in the same bucket.
+# `sync` SILENTLY SKIPS variable names a model does not carry: check that every variable you asked for actually
+# appears under /app/data/<model>/ before trusting the instance.
 
 services:
   open-meteo:
@@ -74,7 +74,7 @@ services:
       # ncep_gfswave025 (global waves, 0.25°) is asked for BY NAME by the marine relays —
       # the API's default blend never picks it — and meteofrance_sea_surface_temperature
       # is the SST that blend does use. ~0.3 GB together.
-      - ${GAIA_OM_SYNC_MODELS:-dwd_icon,ecmwf_ifs025,cams_global,cams_europe,ncep_gfswave025,meteofrance_sea_surface_temperature}
+      - ${GAIA_OM_SYNC_MODELS:-ecmwf_ifs025,cams_global,cams_europe,ncep_gfswave025,meteofrance_sea_surface_temperature}
       # RAW model variables, not the derived names GAIA asks the API for. `sync` carries
       # only what a model actually stores and skips the rest IN SILENCE, so asking for
       # surface_pressure / wind_speed_10m downloaded nothing and those two fields came
@@ -98,10 +98,8 @@ services:
       # (dwd_icon chunk_1961, ecmwf chunk_1590 — both 8-11 days past the 2-day window),
       # and turning this flag on swept exactly nothing. Those ten files were removed by
       # hand; the flag stays because its absence would guarantee the leak.
-      # NEXT PROOF POINT: dwd_icon chunk_1962 covers through 2026-08-28 07:00, so it
-      # falls out of the window at 2026-08-30 07:00 UTC. If it is still on the volume
-      # after that, this flag does not sweep and the retention needs its own timer.
-      #   docker run --rm -v gaia_open_meteo_data:/d … find /d -name 'chunk_1962.om'
+      # It does not: on 2026-12-22 the volume held 175 superseded chunks, 11 GB. They are removed daily by the
+      # host timer gaia-open-meteo-prune (gaia/deploy/open-meteo-prune).
       - --execute
     # Now a real crash-recovery policy, not the scheduler.
     restart: unless-stopped
