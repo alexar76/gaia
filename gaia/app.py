@@ -375,9 +375,20 @@ def build_app(runtime: GatewayRuntime | None = None,
             # sells priced calls only through them.
             gate = getattr(app.state, "price_gate", None)
             hubs = list(gate.hubs) if gate is not None and gate.mode != "off" else []
-            return device_to_td(device, spec.public_url, cap, prices.get(cap, 0.001),
-                                hubs=hubs, product_id=spec.product_id,
-                                action_price_usd=prices.get("gaia.actuate@v1", ACTUATE_PRICE_USD))
+            td = device_to_td(device, spec.public_url, cap, prices.get(cap, 0.001),
+                              hubs=hubs, product_id=spec.product_id,
+                              action_price_usd=prices.get("gaia.actuate@v1", ACTUATE_PRICE_USD))
+            from gaia.capabilities import owner_only_plug
+
+            if owner_only_plug(runtime, device.device_id):
+                # Its meter is not sold and a stranger cannot switch it, so the description
+                # offers neither: the read forms it listed answered 200 with the live meter.
+                for prop in td.get("properties", {}).values():
+                    prop.pop("forms", None)
+                td.pop("actions", None)
+                td["description"] = (f"A plug at site {device.site} that answers only its owner. "
+                                     "Its meter is not sold and it cannot be switched by a buyer.")
+            return td
 
         @app.get("/wot")
         async def wot_directory(request: Request) -> dict[str, Any]:

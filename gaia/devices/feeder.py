@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import threading
+import math
 import time
 from typing import Any
 
@@ -49,6 +50,9 @@ _ALLOWED_FIELDS_BY_KIND: dict[str, frozenset[str]] = {
 
 _MAX_AGE_S = 600.0  # stale ingest → DeviceOffline
 
+
+#: How far ahead of this host's clock a feeder's observation time may be.
+FUTURE_SKEW_S = 120.0
 
 class FeederStore:
     """Thread-safe latest-reading store keyed by device_id."""
@@ -145,7 +149,7 @@ class FeederDevice(LiveDevice):
             return None
         observed_at = rec["observed_at"]
         expires_at = observed_at + self.max_age_s
-        return expires_at if observed_at <= time.time() < expires_at else None
+        return expires_at if observed_at - FUTURE_SKEW_S <= time.time() < expires_at else None
 
     def read_pause(self) -> dict[str, Any] | None:
         if self.available_until() is None:
@@ -161,6 +165,10 @@ class FeederDevice(LiveDevice):
             raise DeviceOffline(
                 f"{self.device_id}: feeder ingest stale ({age:.0f}s > {self.max_age_s:.0f}s)"
             )
+        if age < -FUTURE_SKEW_S:
+            # A time ahead of now (milliseconds sent as seconds, a clock that runs fast) made the
+            # age negative, so the push never went stale and was sold long after the receiver died.
+            raise DeviceOffline(f"{self.device_id}: feeder ingest is dated in the future")
         fields = rec.get("fields") or {}
         out: dict[str, float] = {}
         for k, v in fields.items():
@@ -197,6 +205,12 @@ def ingest(
         raise ValueError("fields must include numeric latitude and longitude")
     if not (-90.0 <= cleaned["latitude"] <= 90.0 and -180.0 <= cleaned["longitude"] <= 180.0):
         raise ValueError("latitude/longitude out of range")
+    if observed_at is not None:
+        when = float(observed_at)
+        if not math.isfinite(when) or when > time.time() + FUTURE_SKEW_S:
+            raise ValueError("observed_at is ahead of now: send Unix seconds (not milliseconds), or omit it")
+        if when <= 0:
+            raise ValueError("observed_at must be Unix seconds")
     store = device._store if device is not None else STORE
     return store.put(device_id, cleaned, observed_at=observed_at)
 

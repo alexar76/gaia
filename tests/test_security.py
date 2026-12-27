@@ -238,3 +238,64 @@ def test_a_feeder_device_with_its_own_token_refuses_the_shared_one(monkeypatch):
     assert feeder_token("feeder-iot-01") == "iot-only"
     assert feeder_token("feeder-adsb-01") == "shared" and feeder_token() == "shared"
     assert feeder_token("x" * 500) == "shared"
+
+
+# ── Settlement order: a reading that has not settled is not a replay ───────────────────────────
+#
+# The anti-replay mark was one high-water per device. Two buyers hold readings N and N+1 of the
+# same device; the hub verifies N+1 first; N then came back "replay rejected", which the hub
+# settles as a provider failure: a delivered reading refunded and a verify_failed event recorded.
+
+
+def _verify(client, reading):
+    return client.post("/v1/verify", json={"input": _composed("weather", reading)}).json()
+
+
+def test_two_genuine_readings_settle_in_either_order(client, rt):
+    first, second, third = rt.read("ws-01"), rt.read("ws-01"), rt.read("ws-01")
+    assert _verify(client, third)["verified"] is True
+    assert _verify(client, first)["verified"] is True, "an earlier, never-settled reading was refused"
+    assert _verify(client, second)["verified"] is True
+
+
+def test_a_reading_still_settles_only_once(client, rt):
+    first, second = rt.read("ws-01"), rt.read("ws-01")
+    assert _verify(client, second)["verified"] is True
+    assert _verify(client, first)["verified"] is True
+    for reading in (first, second, first):
+        again = _verify(client, reading)
+        assert again["verified"] is False and "replay rejected" in again["answer"]
+        assert again["verify_performed"] is True
+
+
+def test_devices_do_not_share_a_mark(client, rt):
+    a, b = rt.read("ws-01"), rt.read("ws-02")
+    assert _verify(client, a)["verified"] is True
+    assert _verify(client, b)["verified"] is True
+
+
+def test_the_memory_of_settled_readings_is_bounded_and_fails_towards_refusal(rt):
+    from gaia import verifier as verifier_module
+    from gaia.verifier import VerifierService
+
+    service = VerifierService(rt.verifier)
+    cap = verifier_module._SETTLED_CAP
+    for seq in range(1, cap + 2):
+        assert service._check_and_advance_freshness({"device_id": "d", "seq": seq}) is None
+    assert len(service._settled["d"]) <= cap
+    floor = service._settled_floor["d"]
+    assert floor >= cap // 2
+    # Settled long ago and since forgotten, or never settled but that old: refused either way.
+    assert service._check_and_advance_freshness({"device_id": "d", "seq": 1}) is not None
+    assert service._check_and_advance_freshness({"device_id": "d", "seq": floor}) is not None
+    assert service._check_and_advance_freshness({"device_id": "d", "seq": cap + 1}) is not None
+    assert service._check_and_advance_freshness({"device_id": "d", "seq": cap + 5}) is None
+
+
+def test_a_check_that_may_not_settle_leaves_no_mark(rt):
+    from gaia.verifier import VerifierService
+
+    service = VerifierService(rt.verifier)
+    assert service._check_and_advance_freshness({"device_id": "d", "seq": 7}, advance=False) is None
+    assert service._check_and_advance_freshness({"device_id": "d", "seq": 7}) is None
+    assert service._check_and_advance_freshness({"device_id": "d", "seq": 7}) is not None

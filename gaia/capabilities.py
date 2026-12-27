@@ -218,14 +218,42 @@ _SOURCE_READ_CAPABILITIES = {
 }
 
 
+def owner_only_plug(runtime: Any, device_id: str) -> bool:
+    """True for an actuator whose access is `owner` (a real plug, or a simulated one set so)."""
+    controller = getattr(runtime, "actuation", None)
+    spec = controller.specs.get(str(device_id)) if controller is not None else None
+    return spec is not None and spec.access == "owner"
+
+
+def _refuse_owner_plug(runtime: GatewayRuntime, device_id: str) -> None:
+    """A stranger buys at most the consumption statistics an owner put on sale.
+
+    Every capability that takes a device_id read any device of the fleet, and a plug is a
+    device: gaia.energy.read@v1 {"device_id": "<an owner's plug>"} answered its attested live
+    meter (power_w, energy_wh, relay_on) to anyone for $0.001, and gaia.window@v1 handed out
+    500 such readings, while switching the same plug was refused and its consumption series
+    was not even listed. The id is in the free actuator list. The owner reads their plug
+    through gaia.owner.consumption@v1, signed with their wallet.
+    """
+    if owner_only_plug(runtime, device_id):
+        raise ValueError(
+            f"{device_id} is its owner's plug: its meter is not sold. A buyer may read only the "
+            "consumption statistics its owner put on sale (gaia.consumption.read@v1); nothing charged"
+        )
+
+
 def _scope_device_reads(
     runtime: GatewayRuntime, capability_id: str, read: Callable[[dict[str, Any]], Any],
+    prices: dict[str, float] | None = None,
 ) -> Callable[[dict[str, Any]], Any]:
     """Bind source-specific devices to their published SKU before legacy handlers run."""
+    prices = prices or {}
+
     def handler(data: dict[str, Any]) -> Any:
         raw = data if isinstance(data, dict) else {}
         device_id = str(raw.get("device_id") or "").strip()
         if device_id:
+            _refuse_owner_plug(runtime, device_id)
             try:
                 device = runtime.fleet.get(device_id)
             except ValueError:
@@ -235,6 +263,15 @@ def _scope_device_reads(
                 expected = _SOURCE_READ_CAPABILITIES.get(getattr(device, "policy_id", None))
                 if expected is not None and capability_id != expected:
                     raise ValueError(f"{device_id} must be read through {expected}")
+                if expected is None and capability_id.endswith(".read@v1"):
+                    # A device outside that list is still sold under a capability of its own. A
+                    # cheaper single-reading capability read it all the same: gaia.energy.read@v1
+                    # with the earthquake feed's id gave the $0.002 reading for $0.001.
+                    from gaia.app import _read_cap_for
+
+                    own = _read_cap_for(device)
+                    if own != capability_id and prices.get(own, 0.0) > prices.get(capability_id, 0.0) + 1e-12:
+                        raise ValueError(f"{device_id} must be read through {own}")
         return read(data)
 
     return handler
@@ -2342,9 +2379,10 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
             product_id=product, input_schema=PLACE_RESOLVE_IN, output_schema=PLACE_RESOLVE_OUT,
             price_per_call_usd=0.0, p50_latency_ms=5,
         ))
+    prices = {cap.capability_id: float(cap.price_per_call_usd or 0.0) for cap in caps}
     for cap in caps:
         if "device_id" in cap.input_schema.get("properties", {}):
-            cap.handler = _scope_device_reads(runtime, cap.capability_id, cap.handler)
+            cap.handler = _scope_device_reads(runtime, cap.capability_id, cap.handler, prices)
     return OracleSpec(
         name="GAIA — physical-world oracle gateway",
         product_id=product,

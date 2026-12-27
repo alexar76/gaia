@@ -361,6 +361,12 @@ actuators:
 its statistics are for sale. They never list the owner or the delegates: an address tied to a
 device in someone's home is the operator's to publish.
 
+An owner's plug is not a device a buyer can read. The read capabilities that take a `device_id`
+(`gaia.energy.read@v1`, `gaia.window@v1` and the others) refuse its id and charge nothing, its
+Thing Description under `/wot` lists its fields with no read form and no action, and the status
+gives `relay_on: null` for it: whether somebody's heater is on right now is its meter, and the
+meter is not sold. The public demo plug reads and shows its state as before.
+
 **Delegates** are the owner's own agents: a home-automation agent, a scheduler that switches the
 water heater at the cheapest hour `gaia.power.window@v1` found. Each has its own wallet and key,
 so a delegate's key can be revoked (removed from the file) without touching the owner's. A

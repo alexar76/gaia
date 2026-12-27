@@ -70,3 +70,7 @@ include = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+# Measured on 25 December 2026: 85 % of lines (20,509 statements, 3,168 missed).
+[tool.coverage.report]
+fail_under = 82

@@ -381,7 +381,10 @@ class ActuationController:
             except ValueError:
                 relay, pub = None, None
             lease = self._lease(aid, now)
-            out.append({**spec.public(), "relay_on": relay, "device_pubkey": pub,
+            # Whether somebody's own plug is on right now is its meter's `relay_on`, which is
+            # not sold; the public demo plug shows its state.
+            out.append({**spec.public(), "relay_on": relay if spec.access == "public" else None,
+                        "device_pubkey": pub,
                         "busy": st.lock.locked(),
                         # When the running lease ends; who holds it is not published.
                         "leased_until": _iso(lease.until) if lease else None,

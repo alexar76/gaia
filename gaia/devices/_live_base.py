@@ -25,6 +25,7 @@ import zlib
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -281,6 +282,23 @@ def independent_pages(fetch, items, *, slots=None):
         slots.release()
 
 
+def observation_epoch(value: Any) -> float | None:
+    """Unix seconds of a time as upstreams write it, or None when it is not one: an ISO 8601
+    instant, an interval "start/end" (its end), or "YYYY-MM-DD HH:MM" in UTC (NOAA CO-OPS)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip().split("/")[-1].replace(" ", "T")
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.timestamp()
+
+
 class LiveDevice(VirtualDevice):
     """A VirtualDevice backed by a real HTTP API instead of a simulator."""
 
@@ -293,6 +311,24 @@ class LiveDevice(VirtualDevice):
     # Some older relays return national inventories. Small station feeds override this.
     max_json_bytes = 64 * 1024 * 1024
     accepted_statuses = (200,)
+
+    #: A station that stopped reporting is still answered by its upstream with the last record,
+    #: days or months old, and the reading is signed with the time of the fetch. Past this age
+    #: of the newest observation the relay is offline, not selling an old value as a current one.
+    max_observation_age_s: float = 6 * 3600.0
+
+    def _fresh(self, observed: Any) -> bool:
+        """False when the upstream dated this observation and that date is past the limit.
+        An undated observation gives nothing to judge by and passes, as before."""
+        when = observation_epoch(observed)
+        return when is None or time.time() - when <= self.max_observation_age_s
+
+    def _require_fresh(self, observed: Any) -> None:
+        if not self._fresh(observed):
+            raise DeviceOffline(
+                f"{self.device_id}: the newest upstream observation is older than "
+                f"{self.max_observation_age_s / 3600:g} h"
+            )
 
     def _read_body(self, url: str, max_bytes: int) -> tuple[bytes, str]:
         headers = {"User-Agent": _UA, "Accept-Encoding": "identity", **(self.headers or {})}

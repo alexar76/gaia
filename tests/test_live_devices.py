@@ -5,7 +5,7 @@ Tests use canned HTTP responses for both ordinary and streaming GETs.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -34,6 +34,14 @@ from gaia.fleet import Fleet
 from gaia.plausibility import PlausibilityVerifier
 
 # ── Canned upstream payloads ──────────────────────────────────────────────────
+
+# The relays refuse an observation the upstream dated long ago (25 December 2026), so the dated
+# fixtures carry a time of a few minutes back instead of a fixed day.
+_RECENT = datetime.now(timezone.utc) - timedelta(minutes=5)
+_RECENT_ISO = _RECENT.strftime("%Y-%m-%dT%H:%M:%SZ")
+_RECENT_NOAA = _RECENT.strftime("%Y-%m-%d %H:%M")
+_OLD_ISO = (_RECENT - timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%SZ")
+_OLD_NOAA = (_RECENT - timedelta(days=40)).strftime("%Y-%m-%d %H:%M")
 
 NWS_FULL = {
     "properties": {
@@ -68,7 +76,7 @@ OSM_BOX = {
 STA_OBS = {
     "@iot.count": 1,
     "value": [
-        {"@iot.id": 999, "phenomenonTime": "2026-07-16T10:00:00Z",
+        {"@iot.id": 999, "phenomenonTime": _RECENT_ISO,
          "result": 8.3, "resultTime": "2026-07-16T10:00:05Z"}
     ],
 }
@@ -89,7 +97,7 @@ OM_AQ = {
 
 UK_CI = {
     "data": [{
-        "from": "2026-08-05T07:00Z", "to": "2026-08-05T07:30Z",
+        "from": _RECENT_ISO, "to": _RECENT_ISO,
         "intensity": {"forecast": 48, "actual": 59, "index": "low"},
     }]
 }
@@ -107,7 +115,7 @@ USGS = {
 
 NOAA_TIDE = {
     "metadata": {"id": "8518750", "name": "The Battery"},
-    "data": [{"t": "2026-08-05 07:24", "v": "1.143", "s": "0.016", "f": "1,0,0,0", "q": "p"}],
+    "data": [{"t": _RECENT_NOAA, "v": "1.143", "s": "0.016", "f": "1,0,0,0", "q": "p"}],
 }
 
 OPENAQ = {
@@ -1060,3 +1068,116 @@ def test_json_response_stops_at_decoded_byte_limit(tmp_path, monkeypatch, compre
         monkeypatch.setattr(httpx, "stream", client.stream)
         with pytest.raises(DeviceOffline, match="too large"):
             dev._fetch("https://api.gios.gov.pl/data")
+
+
+# ── an old observation is not a current reading (25 December 2026) ───────────────────────────
+#
+# A station that stopped reporting is still answered by its upstream with the last record. The
+# relays mapped the value, stamped it with the time of the fetch and signed it.
+
+
+def test_observation_epoch_reads_the_forms_upstreams_use():
+    from gaia.devices._live_base import observation_epoch
+
+    assert observation_epoch("2026-12-25T08:00:00Z") == observation_epoch("2026-12-25T08:00:00+00:00")
+    assert observation_epoch("2026-12-25 08:00") == observation_epoch("2026-12-25T08:00:00Z")
+    assert observation_epoch("2026-12-25T07:30Z/2026-12-25T08:00Z") == observation_epoch("2026-12-25T08:00:00Z")
+    assert observation_epoch("2026-12-25T09:00:00+01:00") == observation_epoch("2026-12-25T08:00:00Z")
+    for not_a_time in (None, "", "soon", 5, {"t": 1}):
+        assert observation_epoch(not_a_time) is None
+
+
+def test_nws_refuses_an_observation_from_weeks_ago(monkeypatch, tmp_path):
+    old = {"properties": {**NWS_FULL["properties"], "timestamp": _OLD_ISO}}
+    stub_get(monkeypatch, _get_returning(old))
+    with pytest.raises(DeviceOffline, match="older than"):
+        NWSStation("nws-t", SimClock(), station="KNYC", key_dir=tmp_path).sample()
+    fresh = {"properties": {**NWS_FULL["properties"], "timestamp": _RECENT_ISO}}
+    stub_get(monkeypatch, _get_returning(fresh))
+    assert NWSStation("nws-t", SimClock(), station="KNYC", key_dir=tmp_path).sample()["temperature_c"] == pytest.approx(12.4)
+
+
+def test_opensensemap_drops_the_sensors_that_stopped_and_is_offline_when_all_did(monkeypatch, tmp_path):
+    def box(times):
+        sensors = []
+        for sensor, when in zip(OSM_BOX["sensors"], times):
+            copy = dict(sensor)
+            if isinstance(copy.get("lastMeasurement"), dict):
+                copy["lastMeasurement"] = {**copy["lastMeasurement"], "createdAt": when}
+            sensors.append(copy)
+        return {**OSM_BOX, "sensors": sensors}
+
+    count = len(OSM_BOX["sensors"])
+    stub_get(monkeypatch, _get_returning(box([_RECENT_ISO] * count)))
+    whole = OpenSenseMapBox("osm-t", SimClock(), box_id="abc123xyz", key_dir=tmp_path).sample()
+    assert whole["pm2_5_ugm3"] == 7.5
+    stub_get(monkeypatch, _get_returning(box([_OLD_ISO] + [_RECENT_ISO] * (count - 1))))
+    part = OpenSenseMapBox("osm-t", SimClock(), box_id="abc123xyz", key_dir=tmp_path).sample()
+    assert 0 < len(part) < len(whole)
+    stub_get(monkeypatch, _get_returning(box([_OLD_ISO] * count)))
+    with pytest.raises(DeviceOffline, match="older than"):
+        OpenSenseMapBox("osm-t", SimClock(), box_id="abc123xyz", key_dir=tmp_path).sample()
+
+
+def test_sensorthings_uk_carbon_and_noaa_tides_refuse_an_old_observation(monkeypatch, tmp_path):
+    old_sta = {"value": [{**STA_OBS["value"][0], "phenomenonTime": _OLD_ISO}]}
+    stub_get(monkeypatch, _get_dispatch({"Datastreams(42)": old_sta}))
+    with pytest.raises(DeviceOffline):
+        SensorThingsDatastream("sta-t", SimClock(), datastreams={"42": "pm2_5_ugm3"}, key_dir=tmp_path).sample()
+
+    old_uk = {"data": [{**UK_CI["data"][0], "to": _OLD_ISO}]}
+    stub_get(monkeypatch, _get_returning(old_uk))
+    with pytest.raises(DeviceOffline, match="older than"):
+        UKCarbonIntensity("uk", SimClock(), key_dir=tmp_path).sample()
+
+    old_tide = {**NOAA_TIDE, "data": [{**NOAA_TIDE["data"][0], "t": _OLD_NOAA}]}
+    stub_get(monkeypatch, _get_returning(old_tide))
+    with pytest.raises(DeviceOffline, match="older than"):
+        NOAATideStation("t", SimClock(), station="8518750", key_dir=tmp_path).sample()
+
+
+def test_a_feeder_push_dated_in_the_future_is_refused_and_never_sold(tmp_path):
+    import time as _time
+
+    from gaia.devices.feeder import FeederDevice, FeederStore, ingest
+
+    store = FeederStore()
+    dev = FeederDevice("feeder-ais-01", SimClock(), kind="ais", store=store, key_dir=tmp_path)
+    fields = {"latitude": 40.7, "longitude": -74.0, "sog_knots": 9, "cog_deg": 180}
+    allowed = {"feeder-ais-01": dev}
+    for ahead in (_time.time() * 1000, _time.time() + 3600, float("inf"), -5.0, 0.0):
+        with pytest.raises(ValueError, match="observed_at"):
+            ingest("feeder-ais-01", fields, observed_at=ahead, allowed_devices=allowed)
+    with pytest.raises(DeviceOffline):
+        dev.sample()
+    ingest("feeder-ais-01", fields, observed_at=_time.time() - 30, allowed_devices=allowed)
+    assert dev.sample()["latitude"] == pytest.approx(40.7)
+    # A record that reached the store another way with a future time is offline, not fresh for good.
+    store.put("feeder-ais-01", {"latitude": 1.0, "longitude": 2.0}, observed_at=_time.time() + 86400)
+    with pytest.raises(DeviceOffline, match="future"):
+        dev.sample()
+    assert dev.available_until() is None
+
+
+def test_a_cheaper_read_capability_cannot_read_a_device_sold_under_a_dearer_one(tmp_path, monkeypatch):
+    """gaia.energy.read@v1 ($0.001) with the earthquake feed's id gave the $0.002 reading: only the
+    devices of a hand-kept list were bound to the capability they are sold under."""
+    from gaia.app import _read_cap_for
+    from gaia.capabilities import GatewayRuntime, build_spec
+    from gaia.devices.live import USGSEarthquake
+
+    runtime = GatewayRuntime(key_dir=str(tmp_path))
+    quake = USGSEarthquake("usgs-quake-01", runtime.clock, key_dir=tmp_path)
+    runtime.fleet.add(quake)
+    monkeypatch.setattr(runtime, "read", lambda device_id: {"device_id": device_id})
+    specs = {cap.capability_id: cap for cap in build_spec(runtime).capabilities}
+    own = _read_cap_for(quake)
+    assert own == "gaia.quake.read@v1" and own in specs
+    assert specs[own].price_per_call_usd > specs["gaia.energy.read@v1"].price_per_call_usd
+    for cheaper in ("gaia.energy.read@v1", "gaia.weather.read@v1", "gaia.air.read@v1"):
+        with pytest.raises(ValueError, match="must be read through gaia.quake.read@v1"):
+            specs[cheaper].handler({"device_id": "usgs-quake-01"})
+    assert specs[own].handler({"device_id": "usgs-quake-01"}) == {"device_id": "usgs-quake-01"}
+    # A device read through a capability of the same price class is served as before.
+    assert specs["gaia.energy.read@v1"].handler({"device_id": "em-01"}) == {"device_id": "em-01"}
+    assert specs["gaia.weather.read@v1"].handler({"device_id": "ws-01"}) == {"device_id": "ws-01"}

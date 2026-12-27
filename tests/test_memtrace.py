@@ -113,7 +113,11 @@ def test_python_level_growth_with_no_store_growth_is_distinguished(monkeypatch):
     memtrace.report(rt)
     memtrace._series[0]["allocated_blocks"] -= 500_000
     out = memtrace.report(rt)
-    assert out["allocated_blocks_growth"] >= 500_000
+    # Not `>= 500_000`: the count is the interpreter's live blocks, and between the two
+    # reports a collection may free what earlier tests left behind. In a full run on
+    # 2026-12-25 that made the growth a few blocks short and failed this test, while the
+    # file alone passed. The verdict it guards starts at 100,000.
+    assert out["allocated_blocks_growth"] >= 400_000
     assert "attribute walk does not reach" in out["verdict"], out["verdict"]
 
 

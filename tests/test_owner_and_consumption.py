@@ -355,3 +355,83 @@ def test_main_serves_the_app_it_built_not_a_second_import(monkeypatch):
 
     gaia_main.main()
     assert seen["target"] is gaia_main.app
+
+
+# ── an owner's plug is not a device anyone may read ───────────────────────────────────────────
+#
+# ACTUATION.md: "A stranger may at most buy a plug's consumption statistics, and only where its
+# owner put them on sale". Every capability that takes a device_id read any device of the fleet.
+
+
+READ_CAPS = ("gaia.energy.read@v1", "gaia.weather.read@v1", "gaia.air.read@v1", "gaia.window@v1")
+
+
+@pytest.mark.parametrize("cap", READ_CAPS)
+@pytest.mark.parametrize("plug", ["home-heater", "private-plug"])
+def test_no_read_capability_hands_out_an_owners_meter(app, cap, plug):
+    _, client = app
+    answer = _invoke(client, cap, {"device_id": plug, "n": 3}).json()
+    assert answer.get("ok") is False, answer
+    text = json.dumps(answer)
+    assert "its owner's plug" in text and "nothing charged" in text
+    for field in ("power_w", "energy_wh", "relay_on"):
+        assert f'"{field}"' not in text
+
+
+def test_the_demo_plug_and_ordinary_devices_still_read(app):
+    _, client = app
+    demo = _invoke(client, "gaia.energy.read@v1", {"device_id": "plug-sim-01"}).json()
+    assert demo.get("ok") is True and "power_w" in json.dumps(demo)
+    meter = _invoke(client, "gaia.energy.read@v1", {}).json()
+    assert meter.get("ok") is True
+    window = _invoke(client, "gaia.window@v1", {"device_id": "plug-sim-01", "n": 2}).json()
+    assert window.get("ok") is True and json.dumps(window).count('"power_w"') >= 2
+
+
+def test_every_capability_with_a_device_id_refuses_an_owners_plug(app):
+    """Whatever read is added later with a device_id input is covered by the same wrapper."""
+    runtime, client = app
+    manifest = client.get("/ai-market/v2/manifest").json()
+    with_device = [t["capability_id"] for t in manifest["tools"]
+                   if "device_id" in (t.get("input_schema") or {}).get("properties", {})]
+    assert len(with_device) >= 4
+    for cap in with_device:
+        answer = _invoke(client, cap, {"device_id": "private-plug"}).json()
+        assert answer.get("ok") is False, (cap, answer)
+        assert '"power_w"' not in json.dumps(answer), cap
+
+
+def test_the_description_of_an_owners_plug_offers_no_read_and_no_switch(app):
+    _, client = app
+    owned = client.get("/wot/private-plug").json()
+    assert owned["properties"] and all("forms" not in p for p in owned["properties"].values())
+    assert "actions" not in owned
+    assert "answers only its owner" in owned["description"]
+    demo = client.get("/wot/plug-sim-01").json()
+    assert all(p["forms"] for p in demo["properties"].values()) and demo["actions"]
+    listed = {t["id"]: t for t in client.get("/wot").json()["things"]}
+    assert "actions" not in listed["urn:dev:gaia:home-heater"]
+
+
+def test_the_public_status_does_not_say_whether_an_owners_plug_is_on(app):
+    runtime, client = app
+    body = {"actuator_id": "home-heater", "command": "on", "duration_s": 60,
+            "auth": _sign(OWNER, actuator="home-heater", action="on", duration_s=60)}
+    assert _invoke(client, "gaia.owner.command@v1", body).json().get("ok") is True
+    assert runtime.actuation._plug("home-heater").relay_is_on is True
+    by_id = {a["actuator_id"]: a for a in client.get("/actuation/v1/status").json()["actuators"]}
+    assert by_id["home-heater"]["relay_on"] is None
+    assert by_id["private-plug"]["relay_on"] is None
+    assert by_id["plug-sim-01"]["relay_on"] is False
+    assert by_id["home-heater"]["access"] == "owner"
+
+
+def test_the_owner_still_reads_their_own_plug(app):
+    runtime, client = app
+    t0 = _fill(runtime, "private-plug")
+    now = int(time.time())
+    answer = _invoke(client, "gaia.owner.consumption@v1", {
+        "actuator_id": "private-plug", "from_ts": t0, "to_ts": now, "resolution": "hour",
+        "auth": _sign(OWNER, actuator="private-plug", action="consumption", from_ts=t0, to_ts=now)}).json()
+    assert answer["ok"], answer
+    assert answer["output"]["buckets"]

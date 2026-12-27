@@ -104,6 +104,7 @@ class NWSStation(LiveDevice):
 
     def map(self, payload: Any) -> dict[str, float | None]:
         props = (payload or {}).get("properties") or {}
+        self._require_fresh(props.get("timestamp"))
 
         def field(key: str) -> float | None:
             return _num((props.get(key) or {}).get("value"))
@@ -160,6 +161,7 @@ class OpenSenseMapBox(LiveDevice):
 
     def map(self, payload: Any) -> dict[str, float | None]:
         out: dict[str, float | None] = {}
+        stale = 0
         for sensor in (payload or {}).get("sensors") or []:
             if not isinstance(sensor, dict):
                 continue
@@ -169,9 +171,14 @@ class OpenSenseMapBox(LiveDevice):
             meas = sensor.get("lastMeasurement")
             if not isinstance(meas, dict):
                 continue
+            if not self._fresh(meas.get("createdAt")):
+                stale += 1          # the box keeps each sensor's last value for good
+                continue
             value = _num(meas.get("value"))
             if value is not None:
                 out[gaia_field] = value
+        if not out and stale:
+            self._require_fresh("1970-01-01T00:00:00Z")
         return out
 
 
@@ -198,14 +205,17 @@ class SensorThingsDatastream(FixedFeed, LiveDevice):
         self.source = f"OGC SensorThings API v1.1 ({self.base_url}; licence per server operator)"
         self.url = self.base_url
 
-    @staticmethod
-    def _latest_result(payload: Any) -> float | None:
+    def _latest_result(self, payload: Any) -> float | None:
         values = (payload or {}).get("value") or []
         if not values or not isinstance(values[0], dict):
             return None
+        if not self._fresh(values[0].get("phenomenonTime")):
+            return None             # the datastream's newest observation is an old one
         return _num(values[0].get("result"))
 
     max_json_bytes = 256_000
+    # Datastreams differ in cadence (some are daily); two days is past any of them.
+    max_observation_age_s = 2 * 86400.0
 
     def _station_values(self, data):
         if not data:
@@ -241,6 +251,7 @@ class UKCarbonIntensity(LiveDevice):
         rows = (payload or {}).get("data") or []
         if not rows or not isinstance(rows[0], dict):
             return {"carbon_intensity_gco2_kwh": None}
+        self._require_fresh(rows[0].get("to"))
         intensity = rows[0].get("intensity") or {}
         # Prefer measured actual; fall back to forecast so the relay stays useful
         # during the brief window before actual is published.
@@ -378,6 +389,7 @@ class NOAATideStation(LiveDevice):
             if isinstance(payload, dict) and payload.get("error"):
                 raise DeviceOffline(f"{self.device_id}: NOAA reported error")
             return {"water_level_m": None}
+        self._require_fresh(rows[0].get("t"))
         return {"water_level_m": _num(rows[0].get("v"))}
 
 

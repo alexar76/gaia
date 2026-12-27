@@ -69,7 +69,9 @@ def test_real_standby_reads_while_writes_wait(tmp_path):
                                     stdout=stream, stderr=stream, cwd=tmp_path)
         try:
             end = time.monotonic() + 30
-            while "GAIA standby listening" not in log.read_text():
+            # Both lines: the standby line is printed during startup, before the socket is bound, and on
+            # a busy machine the first request arrived in between and was refused (25 December 2026).
+            while not all(line in log.read_text() for line in ("GAIA standby listening", "Uvicorn running")):
                 assert proc.poll() is None and time.monotonic() < end, log.read_text()
                 time.sleep(0.05)
             def invoke(client, cap):

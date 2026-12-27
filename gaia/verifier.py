@@ -64,6 +64,8 @@ _FENCE_PROBE_CHARS = 128
 _MAX_MARKER_SCAN = 16
 
 _TRACE_CAP = 1000
+# Settled seqs remembered per device before the older half is folded into a floor.
+_SETTLED_CAP = 4096
 _MAX_INPUT_CHARS = 200_000  # matches Metis's /v1/verify input cap
 _MAX_REASONS = 6
 
@@ -77,6 +79,10 @@ class VerifierService:
         # rejected here, without burdening the read-only gaia.verify@v1 diagnostic
         # (which calls PlausibilityVerifier.check directly and stays stateless).
         self._high_water: dict[str, int] = {}
+        # What that mark really is: the seqs already settled, per device, and a floor
+        # below which every seq counts as settled (the ones evicted from the set).
+        self._settled: dict[str, set[int]] = {}
+        self._settled_floor: dict[str, int] = {}
         # One-shot log keys: a threshold disagreement repeats on every invoke, and a
         # per-request warning would bury the signal it is meant to raise.
         self._warned: set[str] = set()
@@ -227,8 +233,14 @@ class VerifierService:
             seq = int(reading.get("seq", 0))
         except (TypeError, ValueError):
             seq = 0
-        last = self._high_water.get(device_id, -1)
-        if seq <= last:
+        # A single high-water mark made order matter: two buyers hold readings 41 and 42,
+        # the hub happens to verify 42 first, and 41 (never settled, perfectly genuine)
+        # came back "replay rejected", which the hub settles as a provider failure, so a
+        # delivered reading was refunded. What must be refused is a seq that HAS settled.
+        settled = self._settled.setdefault(device_id, set())
+        floor = self._settled_floor.get(device_id, -1)
+        if seq <= floor or seq in settled:
+            last = self._high_water.get(device_id, floor)
             return Verdict(
                 False, 0.0,
                 [Check("freshness", False,
@@ -236,7 +248,17 @@ class VerifierService:
                 "replay rejected",
             )
         if advance:
-            self._high_water[device_id] = seq
+            settled.add(seq)
+            self._high_water[device_id] = max(seq, self._high_water.get(device_id, -1))
+            if len(settled) > _SETTLED_CAP:
+                # Keep the newer half. Everything at or below the highest dropped seq is
+                # refused from now on: a reading that old and still unsettled is rarer
+                # than the memory is worth, and refusing it errs on the side of no
+                # double settlement.
+                ordered = sorted(settled)
+                dropped = ordered[: len(ordered) // 2]
+                self._settled_floor[device_id] = max(floor, dropped[-1])
+                self._settled[device_id] = set(ordered[len(dropped):])
         return None
 
     # ── Parsing ──────────────────────────────────────────────────────────────

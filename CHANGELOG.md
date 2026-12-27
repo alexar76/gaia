@@ -2,6 +2,39 @@
 
 Notable changes to `aimarket-gaia-gateway`. Earlier releases: the git history.
 
+## Unreleased
+
+- **A relay does not sell an old observation as a current reading.** A station that stops reporting is still
+  answered by its upstream with the last record, days or months old; the NWS, openSenseMap, SensorThings, UK carbon
+  and NOAA tide relays mapped the value, stamped it with the time of the fetch and signed it. They now read the
+  upstream's observation time and are offline past six hours of age (two days for SensorThings, whose datastreams
+  differ in cadence); an openSenseMap box keeps the sensors that still report and drops the ones that stopped. An
+  observation the upstream does not date passes as before.
+- **A feeder push dated in the future is refused.** `observed_at` in milliseconds, or from a clock that runs ahead,
+  made the age negative, so the push never went stale: after the receiver died, `gaia.ais.read@v1` and
+  `gaia.iot.read@v1` kept selling the last position or temperature. Ingest refuses a time more than two minutes
+  ahead, and such a record is offline.
+- **A cheaper read capability does not read a device sold under a dearer one.** Only the devices of a hand-kept list
+  were bound to their capability: `gaia.energy.read@v1` ($0.001) with the earthquake feed's id gave the $0.002
+  reading. A single-reading capability now refuses a device whose own capability costs more and names it.
+
+- An owner's plug can no longer be read by a stranger. Every capability that takes a `device_id` read any device
+  of the fleet, and a plug is a device: `gaia.energy.read@v1 {"device_id": "<an owner's plug>"}` answered its
+  attested live meter (power, energy, relay state) to anyone for $0.001, and `gaia.window@v1` handed out 500 such
+  readings, while switching the same plug was refused and its consumption series was not listed. `docs/ACTUATION.md`
+  says a stranger may at most buy the consumption statistics an owner put on sale. Those reads now refuse an
+  `access: owner` actuator and charge nothing; its Thing Description offers no read form and no action; and the
+  public status gives `relay_on: null` for it. The demo plug (`access: public`) is unchanged, and the owner still
+  reads their plug with `gaia.owner.consumption@v1`. The only plug on iot.modelmarket.dev is the demo one, so no
+  owner's meter was exposed there.
+- `/v1/verify` settles genuine readings in any order. The anti-replay mark was one high-water per device: two
+  buyers hold readings 41 and 42 of the same device, the hub verifies 42 first, and 41 (never settled) came back
+  "replay rejected", which the hub settles as a provider failure, so a delivered reading was refunded and a
+  `verify_failed` event recorded. The verifier now remembers which seqs have settled (the newest 4,096 per device,
+  older ones folded into a floor that is refused) and refuses only those. A reading still settles once: the same
+  reading verified a second time is "replay rejected" as before, also when the second attempt is the hub's own
+  retry after a timeout.
+
 ## 0.6.1 — 2026-12-21
 
 - Every capability publishes `representative_queries` in the v2 manifest (oracle_core 0.6.5,
