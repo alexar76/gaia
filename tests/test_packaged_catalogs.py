@@ -8,6 +8,7 @@ copies the module into a site-packages-like layout with only the packaged copy a
 from __future__ import annotations
 
 import importlib.util
+import re
 import shutil
 from pathlib import Path
 
@@ -48,3 +49,13 @@ def test_extra_sensors_read_from_the_packaged_copy(tmp_path: Path) -> None:
     mod = _load(_install_like(tmp_path, "extra_sensors"), "installed_gaia_extra_sensors")
     assert mod._config_path().parent.name == "_config"
     assert len(mod.load_sensors()) > 0
+
+
+def test_the_standalone_image_copies_every_catalog_before_it_installs() -> None:
+    """Without them the build stops: "Forced include not found: /app/config/extra_sensors.yaml" (8 November to 27 December 2026)."""
+    section = (TREE / "pyproject.toml").read_text(encoding="utf-8").split("wheel.force-include]\n", 1)[1].split("\n\n", 1)[0]
+    needed = re.findall(r'^"([^"]+)" =', section, re.M)
+    before_install = (TREE / "Dockerfile.standalone").read_text(encoding="utf-8").split('-e ".[mqtt]"')[0]
+    copied = {word for line in before_install.splitlines() if line.startswith("COPY ") for word in line.split()[1:-1]}
+    assert len(needed) == 3
+    assert [path for path in needed if path not in copied and "config" not in copied] == []

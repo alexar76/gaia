@@ -2,7 +2,7 @@
 
 Notable changes to `aimarket-gaia-gateway`. Earlier releases: the git history.
 
-## Unreleased
+## 0.6.2 — 2026-12-27
 
 - **A relay does not sell an old observation as a current reading.** A station that stops reporting is still
   answered by its upstream with the last record, days or months old; the NWS, openSenseMap, SensorThings, UK carbon
@@ -34,6 +34,8 @@ Notable changes to `aimarket-gaia-gateway`. Earlier releases: the git history.
   older ones folded into a floor that is refused) and refuses only those. A reading still settles once: the same
   reading verified a second time is "replay rejected" as before, also when the second attempt is the hub's own
   retry after a timeout.
+- **The standalone image builds again.** `Dockerfile.standalone` did not copy the three sensor catalogs that the wheel
+  has carried since 8 November, so the build stopped at "Forced include not found".
 
 ## 0.6.1 — 2026-12-21
 

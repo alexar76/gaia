@@ -23,6 +23,8 @@ WORKDIR /app
 COPY vendor/oracle-core /app/oracle-core
 COPY pyproject.toml README.md LICENSE ./
 COPY gaia ./gaia
+# The wheel carries these catalogs (force-include in pyproject.toml); without them pip refuses to build it.
+COPY config/om_mesh_cities.yaml config/sc_mesh_cities.yaml config/extra_sensors.yaml ./config/
 
 RUN pip install --no-cache-dir --constraint /app/oracle-core/constraints.txt \
     -e "/app/oracle-core[pqc,postgres]" -e ".[mqtt]" \
