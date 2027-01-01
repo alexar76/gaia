@@ -39,6 +39,7 @@ IMAGERY_IN: dict[str, Any] = {
 }
 IMAGERY_OUT: dict[str, Any] = {
     "type": "object",
+    "required": ["reading", "attestation", "scene", "resolved"],
     "properties": {
         "reading": {"type": "object", "description": "attested: ndvi, ndwi, nbr, ndmi, "
                     "reflectance_*, scene_class, observation_unix, observation_age_days"},

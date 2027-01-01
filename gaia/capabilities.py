@@ -882,8 +882,12 @@ def _status_handler(runtime: GatewayRuntime):
 
 # ── Spec assembly ─────────────────────────────────────────────────────────────
 
+# ``required`` names what every successful answer carries. A failed read raises and never reaches a buyer as a result,
+# so each device's reading comes with its attestation or not at all (devices/base.py, fleet.record_reading). Without
+# the list a checker passes any object: {"note": "something else"} matched the schema of 81 reads on 2027-01-01.
 _READING_OUT = {
     "type": "object",
+    "required": ["reading", "attestation"],
     "properties": {
         "reading": {"type": "object", "description": "device_id/model/site/seq/ts/values/units"},
         "attestation": {"type": "object", "description": "Ed25519 device signature over the reading canonical"},
@@ -1103,6 +1107,7 @@ _FIRE_IN = {
 
 _FIRE_OUT = {
     "type": "object",
+    "required": ["reading", "attestation"],
     "properties": {
         "reading": {
             "type": "object",
@@ -1121,6 +1126,7 @@ _FIRE_OUT = {
 
 _GNSS_OUT = {
     "type": "object",
+    "required": ["reading", "attestation"],
     "properties": {
         "reading": {
             "type": "object",
@@ -2196,7 +2202,7 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
                 "device_id": {"type": "string"},
                 "n": {"type": "integer", "minimum": 1, "maximum": 500},
             }},
-            output_schema={"type": "object", "properties": {
+            output_schema={"type": "object", "required": ["device_id", "count", "readings"], "properties": {
                 "device_id": {"type": "string"}, "count": {"type": "integer"},
                 "readings": {"type": "array"},
             }},
@@ -2214,7 +2220,7 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
                 "attestation": {"type": "object"},
                 "min_verify_score": {"type": "number", "minimum": 0, "maximum": 1},
             }, "required": ["reading"]},
-            output_schema={"type": "object", "properties": {
+            output_schema={"type": "object", "required": ["verified", "score", "summary", "checks"], "properties": {
                 "verified": {"type": "boolean"}, "score": {"type": "number"},
                 "summary": {"type": "string"}, "checks": {"type": "array"},
             }},
@@ -2225,7 +2231,7 @@ def build_spec(runtime: GatewayRuntime, public_url: str | None = None) -> Oracle
             description="Device registry: models, sites, pinned device pubkeys, fault state.",
             handler=_status_handler(runtime),
             product_id=product,
-            output_schema={"type": "object", "properties": {
+            output_schema={"type": "object", "required": ["devices", "count"], "properties": {
                 "devices": {"type": "array"}, "count": {"type": "integer"},
             }},
             price_per_call_usd=0.0, p50_latency_ms=5,

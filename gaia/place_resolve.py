@@ -42,6 +42,7 @@ PLACE_RESOLVE_IN: dict[str, Any] = {
 
 PLACE_RESOLVE_OUT: dict[str, Any] = {
     "type": "object",
+    "required": ["mode", "chosen", "ambiguous", "candidates", "readable_with", "provenance"],
     "properties": {
         "mode": {"type": "string", "enum": ["name", "point"]},
         "chosen": {"type": ["object", "null"],

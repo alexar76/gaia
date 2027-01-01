@@ -66,6 +66,7 @@ _WHERE_ANY = [{"required": ["zone"]}, {"required": ["country"]}, {"required": ["
 PRICE_READ_IN: dict[str, Any] = {"type": "object", "properties": _WHERE_PROPS, "anyOf": _WHERE_ANY}
 PRICE_READ_OUT: dict[str, Any] = {
     "type": "object",
+    "required": ["reading", "attestation", "zone"],
     "properties": {
         "reading": {"type": "object", "description": "attested values: price_eur_mwh, "
                     "price_min/mean/max_24h_eur_mwh, negative_intervals_24h, …"},
@@ -89,6 +90,7 @@ WINDOW_IN: dict[str, Any] = {
 }
 WINDOW_OUT: dict[str, Any] = {
     "type": "object",
+    "required": ["best", "run_now", "saving_eur_mwh", "series", "series_sha256", "source"],
     "properties": {
         "best": {"type": "object", "description": "start/end, mean price, energy cost"},
         "run_now": {"type": ["object", "null"]},

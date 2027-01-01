@@ -80,6 +80,7 @@ OWNER_CONSUMPTION_IN: dict[str, Any] = {
 }
 CONSUMPTION_OUT: dict[str, Any] = {
     "type": "object",
+    "required": ["actuator_id", "resolution", "from", "to", "buckets", "totals", "attestation", "simulated"],
     "properties": {
         "actuator_id": {"type": "string"}, "resolution": {"type": "string"},
         "from": {"type": "string"}, "to": {"type": "string"},
@@ -106,6 +107,7 @@ ACTUATE_IN: dict[str, Any] = {
 }
 ACTUATE_OUT: dict[str, Any] = {
     "type": "object",
+    "required": ["actuation", "before", "after", "effect", "simulated", "auto_off_at", "lease"],
     "properties": {
         "actuation": {"type": "object", "description": "command record + Ed25519 attestation"},
         "before": {"type": "object", "description": "attested meter reading before"},
@@ -122,6 +124,7 @@ ACTUATE_OUT: dict[str, Any] = {
 }
 LIST_OUT: dict[str, Any] = {
     "type": "object",
+    "required": ["actuators", "killed", "count"],
     "properties": {"actuators": {"type": "array"}, "killed": {"type": "boolean"},
                    "count": {"type": "integer"}},
 }

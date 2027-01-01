@@ -2,6 +2,12 @@
 
 Notable changes to `aimarket-gaia-gateway`. Earlier releases: the git history.
 
+## Unreleased
+
+- **Every output schema names the members an answer always carries.** None did, so a checker passed any object
+  against the schema a hub signs into its 402. A reading and its attestation are now `required`, and the twelve other
+  answers name their own members. Only promises the code keeps on every path; a failed read raises, as before.
+
 ## 0.6.2 — 2026-12-27
 
 - **A relay does not sell an old observation as a current reading.** A station that stops reporting is still
